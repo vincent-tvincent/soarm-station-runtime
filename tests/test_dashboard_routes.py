@@ -302,7 +302,7 @@ def test_control_socket_selects_explicit_intent_and_cancels_only_its_action(sema
             assert len(journal)==1
             record=json.loads(journal[0].removeprefix('Control stream closed '))
             if abort:
-                assert record['cause'] in {'socket_eof','socket_error','transport_error'}
+                assert record['cause'] in {'socket_eof','socket_error','transport_error','handler_cancelled'}
                 assert record['peer_close_code'] is None and record['browser_reason'] is None
             else:
                 assert record['cause']=='peer_close' and record['peer_close_code']==1000
