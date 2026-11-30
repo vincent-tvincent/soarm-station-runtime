@@ -846,6 +846,7 @@ export class GraphExplorer {
     const watch=this.data?.watch;
     if(!this.liveWatch.enabled){el.textContent='Live monitoring paused';return;}
     if(!this.connected){el.textContent='Live monitoring paused · connection unavailable';return;}
+    if(!this.data){el.textContent='Waiting for graph data…';return;}
     if(!watch?.enabled){el.textContent='Live monitoring unavailable on this backend';return;}
     if(this.liveWatch.error){el.textContent=this.liveWatch.error;return;}
     const coverage=watch.coverage||{};

@@ -91,7 +91,12 @@ def test_authenticated_metadata_and_public_allowlisted_assets(tmp_path,monkeypat
             async with client.get('/api/status',headers=headers) as response:
                 data=await response.json();assert data['motor_status']['arm1']['motors'][0]['position'] is None
             for path in ('/api/graph','/api/v1/ros/graph'):
-                async with client.get(path,headers=headers) as response:assert (await response.json())['schema_version']==1
+                async with client.get(path,headers={**headers,'Accept-Encoding':'gzip'}) as response:
+                    assert response.headers['Content-Encoding']=='gzip'
+                    assert (await response.json())['schema_version']==1
+                async with client.get(path,headers={**headers,'Accept-Encoding':'identity'}) as response:
+                    assert 'Content-Encoding' not in response.headers
+                    assert (await response.json())['schema_version']==1
             async with client.ws_connect('/ws/camera/forward',protocols=['soarm_station',token]) as ws:
                 assert ws.protocol=='soarm_station'
                 assert (await ws.receive(timeout=2)).data.startswith(b'\xff\xd8')

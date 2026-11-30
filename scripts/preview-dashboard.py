@@ -291,7 +291,14 @@ class Preview:
         try:
             await ws.send_json({"type":"preview_metadata","mock":True,"reference_only":True,"source_time_ns":None,"reference_date":camera["reference_date"]})
             while not ws.closed:
-                await ws.send_bytes(content);await asyncio.sleep(.2)
+                await ws.send_bytes(content)
+                if request.query.get('delivery') == 'latest':
+                    async for message in ws:
+                        if message.type == web.WSMsgType.TEXT and message.data == 'next':
+                            break
+                    else:
+                        break
+                await asyncio.sleep(.2)
         except (ConnectionError,RuntimeError,asyncio.CancelledError):pass
         finally:await ws.close()
         return ws

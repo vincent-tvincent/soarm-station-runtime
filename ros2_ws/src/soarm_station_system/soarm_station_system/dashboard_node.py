@@ -66,6 +66,14 @@ async def resolved(f,timeout=5):
         await asyncio.sleep(.005)
     return f.result()
 
+async def snapshot_response(snapshot):
+    body = await asyncio.to_thread(lambda: json.dumps(snapshot(), separators=(',', ':')))
+    response = web.Response(text=body, content_type='application/json', zlib_executor_size=8192,
+                            headers={'Cache-Control':'no-store', 'Vary':'Accept-Encoding'})
+    response.enable_compression()
+    return response
+
+
 async def bind_control_owner(socket_path,binding):
     """Keep an operation-scoped native connection alive for the WebSocket.
 
@@ -258,7 +266,7 @@ class DashboardNode(BaseNode):
             for arm in value['arms']:arm['profile_ids']=[p['id'] for p in value['profiles'] if p.get('arm_id')==arm['id']]
         return value
     async def api_resources(self,request):return web.json_response(await asyncio.to_thread(self.resource_view))
-    async def graph_status(self,request):return web.json_response(self.graph_observer.snapshot(),headers={'Cache-Control':'no-store'})
+    async def graph_status(self,request):return await snapshot_response(self.graph_observer.snapshot)
     async def graph_sample(self,request):
         body=await request.json()
         if not isinstance(body,dict):raise ValueError('JSON object required')
@@ -275,7 +283,7 @@ class DashboardNode(BaseNode):
         'readiness':project_readiness(self.config,dict(self.states),dict(self.readiness_receipts),dict(self.component_diagnostics),
             self.leader_registry.snapshot()['hosts'] if hasattr(self,'leader_registry') else [],time.monotonic()),
         'motor_status':render_motors(self.config,dict(self.motor_records),dict(self.joints),dict(self.states),time.time_ns(),dict(self.motor_record_errors)),'device_id':self.config['device_id'],'arms':dict(self.states),'inference':dict(self.inference),'joints':dict(self.joints),'cameras':list(self.images),'upload':telemetry_view(self.config,self.upload),'events':list(self.events),'workflows':dict(self.workflows),'decisions':list(self.decisions)}
-    async def status(self,r):return web.json_response(await asyncio.to_thread(self.state))
+    async def status(self,r):return await snapshot_response(self.state)
     async def history(self,r):
         q=QueryHistory.Request();q.arm_id=r.query.get('arm','');q.after_sequence=int(r.query.get('after',0));q.page_size=min(500,int(r.query.get('limit',100)))
         value=asdict(await resolved(self.history_client.call_async(q)))

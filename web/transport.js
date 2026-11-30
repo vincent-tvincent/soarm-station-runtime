@@ -59,6 +59,7 @@ export class StationClient {
     manualHz = 100,
     heartbeatMs = 100,
     requestTimeoutMs = 5000,
+    graphRequestTimeoutMs = 15000,
     ackTimeoutMs = 2000,
   } = {}) {
     const g = globalThis;
@@ -90,6 +91,7 @@ export class StationClient {
       operationPollMs,
       heartbeatMs,
       requestTimeoutMs,
+      graphRequestTimeoutMs,
       ackTimeoutMs,
       manualMs: 1000 / manualHz,
     };
@@ -227,7 +229,8 @@ export class StationClient {
     const timer = this.env.setTimeout(() => {
       timedOut = true;
       controller.abort();
-    }, this.timing.requestTimeoutMs);
+    }, body === undefined && ["/api/v1/ros/graph", "/api/graph"].includes(path)
+      ? this.timing.graphRequestTimeoutMs : this.timing.requestTimeoutMs);
     try {
       const response = await this.env.fetch(url, {
         method: body === undefined ? "GET" : "POST",
@@ -1608,7 +1611,7 @@ export class StationClient {
     let ws;
     try {
       ws = new this.env.WebSocket(
-        this._url(`/ws/camera/${encodeURIComponent(camera.id)}`, true),
+        this._url(`/ws/camera/${encodeURIComponent(camera.id)}?delivery=latest`, true),
         this._socketProtocols(),
       );
     } catch (error) {
@@ -1726,6 +1729,10 @@ export class StationClient {
     } finally {
       if (camera.closed) this._releaseCameraURL(camera, url);
       camera.busy = false;
+      if (!camera.closed && camera.epoch === epoch && camera.ws?.readyState === 1) {
+        try { camera.ws.send("next"); }
+        catch { this._retryCamera(camera, "Camera connection interrupted"); }
+      }
       if (!camera.closed && camera.pending) this._cameraDecode(camera);
     }
   }

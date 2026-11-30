@@ -74,3 +74,14 @@ profile…** asks for confirmation before replacing the device fields in the
 Pi profile. **Use saved mapping** loads the saved assignments into the editor.
 Choose **Apply temporarily** to return to them immediately. Restarting the
 native runtime also loads the saved assignments.
+
+## Browser delivery on a slow link
+
+The dashboard uses `?delivery=latest` on each camera WebSocket. It requests a
+new frame after decoding the previous one. The server samples the latest JPEG
+at that point, so skipped capture frames do not build up in the viewer's queue.
+A decode acknowledgment taking more than 250 ms switches that viewer to a
+half-resolution JPEG preview for frames above 12 KB. Eight consecutive replies
+under 120 ms restore full detail. Capture, camera mapping and recording continue
+at their configured settings. Other WebSocket clients can retain the original
+continuous JPEG stream by omitting the query parameter.

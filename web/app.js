@@ -328,6 +328,7 @@ async function setPage(value, { fromHash = false, initial = false } = {}) {
   policies?.setVisible(page === "policies");
   if (page === "graph" && connected) graph.refresh();
   currentPage = page;
+  syncCameraStreams();
   if (!fromHash && location.hash !== "#" + page) history.pushState(null, "", "#" + page);
   return true;
   } finally { changingPage = false; }
@@ -1319,6 +1320,24 @@ function refreshCameraLabels() {
     item.fig.setAttribute("aria-label", `Make ${name} primary camera`);
   }
 }
+function syncCameraStreams() {
+  const visible = currentPage === "operations" && !document.hidden && client.connected;
+  for (const [id, view] of cameraFrames) {
+    if (visible && !view.stopStream) {
+      view.stopStream = client.openCamera(id, view.onFrame);
+    } else if (!visible && view.stopStream) {
+      view.stopStream();
+      view.stopStream = null;
+      view.img.removeAttribute("src");
+      view.fig.classList.remove("has-frame", "stale");
+      view.lastFrameAt = view.lastAt = view.frames = 0;
+      view.fps = null;
+      view.status.textContent = "Waiting for frames";
+    }
+  }
+}
+document.addEventListener("visibilitychange", syncCameraStreams);
+
 function updateCameras(ids) {
   refreshCameraLabels();
   if (JSON.stringify(ids) === JSON.stringify(cameraIds)) return;
@@ -1441,7 +1460,7 @@ function updateCameras(ids) {
     };
     fig.onpointerup = finishDrag;
     fig.onpointercancel = finishDrag;
-    client.openCamera(id, (frame) => {
+    item.onFrame = (frame) => {
       const item = cameraFrames.get(id);
       if (!item) return;
       if (frame.url) {
@@ -1475,8 +1494,9 @@ function updateCameras(ids) {
                 ? "Frame unavailable"
                 : frame.state;
       }
-    });
+    };
   }
+  syncCameraStreams();
   arrangeCameras();
 }
 function placeCamera(id, rect) {

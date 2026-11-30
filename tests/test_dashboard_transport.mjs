@@ -121,7 +121,7 @@ function fixture(options = {}) {
     }
     send(body) {
       assert.equal(this.readyState, 1);
-      this.sent.push(JSON.parse(body));
+      this.sent.push(body === "next" ? body : JSON.parse(body));
     }
     message(value) {
       this.onmessage?.({
@@ -1165,12 +1165,15 @@ test("camera URLs decode before publication, retire after display boundary, and 
   });
   const ws = f.sockets[0];
   ws.open();
+  assert.equal(new URL(ws.url).searchParams.get("delivery"), "latest");
   ws.message(new Blob(["one"]));
   await flush();
   assert.equal(frames.length, 0);
+  assert.deepEqual(ws.sent, []);
   decoding[0].resolve();
   await flush();
   assert.equal(frames.length, 1);
+  assert.deepEqual(ws.sent, ["next"]);
   const first = frames[0].url;
   ws.message(new Blob(["two"]));
   await flush();
