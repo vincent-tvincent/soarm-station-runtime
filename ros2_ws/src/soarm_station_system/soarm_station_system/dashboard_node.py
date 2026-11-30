@@ -24,7 +24,7 @@ from soarm_station.graph_observer import GraphObserver
 from soarm_station.rpc_trace import RpcTraceClient,rpc_trace_socket
 from soarm_station.subscription_activity import SubscriptionActivity,observe_subscription
 from soarm_station.web_access import dashboard_access_middleware
-from soarm_station.web_streams import stream_camera_frames
+from soarm_station.web_streams import fixed_preview, requested_preview_size, stream_camera_frames
 from soarm_station.manual_http import ManualRoutes
 from soarm_station.leader_gateway import LeaderHostRegistry,native_start_state
 from soarm_station.policy_manager import PolicyManager
@@ -389,10 +389,26 @@ class DashboardNode(BaseNode):
         b=await r.json();g=ExecuteWorkflow.Goal();g.context.schema_version=1;g.context.arm_id=b['arm_id'];g.context.operator_session_id=b.get('operator_session_id','browser');g.definition_id=b['definition_id']
         h=await resolved(self.workflow.send_goal_async(g));return web.json_response({'accepted':h.accepted})
     async def image(self,r):
-        n=r.match_info['id']
-        if n not in self.images:raise web.HTTPNotFound()
-        b,t=self.images[n]
-        return web.Response(body=b,content_type='image/jpeg',headers={'X-Source-Time-Ns':str(t),'Cache-Control':'no-store'})
+        role = r.match_info['id']
+        size = requested_preview_size(r.query)
+        frame = self.images.get(role)
+        if frame is None:
+            if size and any(c['id'] == role for c in self.config['cameras']):
+                raise web.HTTPServiceUnavailable(text='Waiting for a camera frame', headers={'Cache-Control':'no-store'})
+            raise web.HTTPNotFound()
+        data, stamp = frame
+        headers = {'X-Source-Time-Ns':str(stamp), 'Cache-Control':'no-store'}
+        if size:
+            def check_fresh():
+                age_ns = time.time_ns() - stamp
+                if not 0 <= age_ns <= 2_000_000_000 or stamp < self.camera_cutoffs.get(role, 0):
+                    raise web.HTTPServiceUnavailable(text='Camera frame is stale', headers=headers)
+            check_fresh()
+            data = await asyncio.to_thread(fixed_preview, data, size) if data else None
+            if data is None:
+                raise web.HTTPServiceUnavailable(text='Camera preview could not be decoded', headers=headers)
+            check_fresh()  # Resize could wait behind other readers or a remap.
+        return web.Response(body=data, content_type='image/jpeg', headers=headers)
     async def camera_stream(self,r):
         n=r.match_info['id']
         return await stream_camera_frames(r,lambda:self.images.get(n),lambda:self.stopping)

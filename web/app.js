@@ -1494,17 +1494,19 @@ function updateCameras(ids) {
           (item.img.naturalWidth
             ? " · " + item.img.naturalWidth + " × " + item.img.naturalHeight
             : "");
+        if (frame.transport === "HTTPS") item.status.textContent += " · HTTPS";
         item.status.title = item.status.textContent;
       } else if (frame.state) {
         item.connectionState = frame.state;
         item.status.textContent =
           frame.state === "reconnecting"
-            ? "Reconnecting…"
+            ? (frame.transport === "HTTPS" ? "Recovering via HTTPS…" : "Reconnecting…")
             : frame.state === "waiting"
               ? "Waiting for frames"
               : frame.state === "decode_error"
                 ? "Frame unavailable"
                 : frame.state;
+        item.status.title = frame.reason || item.status.textContent;
       }
     };
   }

@@ -93,3 +93,16 @@ half-resolution JPEG preview for frames above 12 KB. Eight consecutive replies
 under 120 ms restore full detail. Capture, camera mapping and recording continue
 at their configured settings. Other WebSocket clients can retain the original
 continuous JPEG stream by omitting the query parameter.
+
+## Browser preview connection recovery
+
+Chrome can report "WebSocket is closed before the connection is established"
+when a handshake takes longer than the browser's preview watchdog. Healthy
+capture and ROS readiness only establish that JPEGs reached the Pi dashboard.
+They do not establish delivery to an individual browser.
+
+If a preview cannot establish a working stream, the dashboard can request the
+latest JPEG over authenticated HTTPS. A recovering feed keeps its selected
+resolution, displays **HTTPS** while using that path, and skips duplicate
+capture timestamps. Hover over a reconnecting caption to see the last error.
+Camera subscriptions stop when the tab or the Operations view is hidden.

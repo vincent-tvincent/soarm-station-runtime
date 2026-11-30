@@ -281,7 +281,13 @@ class Preview:
         return self.media[source],camera
 
     async def image(self, request):
-        content,camera=self.image_bytes(request.match_info["id"])
+        from soarm_station.web_streams import fixed_preview, requested_preview_size
+        size = requested_preview_size(request.query)
+        content,camera = self.image_bytes(request.match_info["id"])
+        if size:
+            content = await asyncio.to_thread(fixed_preview, content, size) if content else None
+            if content is None:
+                raise web.HTTPServiceUnavailable(text="Historical preview could not be decoded", headers={"Cache-Control":"no-store"})
         return web.Response(body=content,content_type="image/jpeg",headers={"Cache-Control":"no-store","X-SO-Arm-Preview":"historical-reference-not-live","X-Source-Time-Ns":"0","X-Reference-Date":camera["reference_date"],"X-Reference-Kind":camera.get("reference_kind","historical_reference")})
 
     async def camera_socket(self, request):
