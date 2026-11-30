@@ -239,8 +239,10 @@ nonzero uint32 `grasp_attempt`. Keep that ID for the current trigger pickup.
 After contact, feedback repeats `frozen_grasp_attempt`, `grasp_freeze_reason`
 and the held `jog_gripper_percent`. Apply the lock once for the matching
 operation and pickup. Independent stick rates continue. While locked, send a
-null jaw target and zero jaw rate. Use a new attempt ID after explicit unlock
-and pickup. Omitting the field or sending zero selects ordinary jog behavior.
+null jaw target and zero jaw rate. Use a new attempt ID when jaw following
+resumes after explicit unlock and pickup, or after a release/full-squeeze
+takeover. During trigger takeover the jaw holds until the return stroke can
+open it from the held reference. Omitting the field or sending zero selects ordinary jog behavior.
 ROS clients using these message types need the updated Station interfaces.
 
 ### MODEL: ACT or language-conditioned policy

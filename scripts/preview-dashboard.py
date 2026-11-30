@@ -21,7 +21,7 @@ from aiohttp import web
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST, PORT = "127.0.0.1", 8767
-ASSETS = {"app.js", "graph.js", "transport.js", "styles.css", "camera-layout.js", "payload-model.js", "manual-panel.js", "browser-leader-panel.js", "leader-serial.js", "gamepad-panel.js", "gamepad-input.js", "fk-view.js",
+ASSETS = {"app.js", "graph.js", "transport.js", "styles.css", "camera-layout.js", "camera-mapping.js", "payload-model.js", "manual-panel.js", "browser-leader-panel.js", "leader-serial.js", "gamepad-panel.js", "gamepad-input.js", "fk-view.js",
           "policy-management.js", "policy-management.css", "policy-api.js", "policy-draft.js", "yaml-vendor.js", "LICENSE-yaml.txt"}
 
 
@@ -281,17 +281,36 @@ class Preview:
         return self.media[source],camera
 
     async def image(self, request):
-        content,camera=self.image_bytes(request.match_info["id"])
+        from soarm_station.web_streams import fixed_preview, requested_preview_size
+        size = requested_preview_size(request.query)
+        content,camera = self.image_bytes(request.match_info["id"])
+        if size:
+            content = await asyncio.to_thread(fixed_preview, content, size) if content else None
+            if content is None:
+                raise web.HTTPServiceUnavailable(text="Historical preview could not be decoded", headers={"Cache-Control":"no-store"})
         return web.Response(body=content,content_type="image/jpeg",headers={"Cache-Control":"no-store","X-SO-Arm-Preview":"historical-reference-not-live","X-Source-Time-Ns":"0","X-Reference-Date":camera["reference_date"],"X-Reference-Kind":camera.get("reference_kind","historical_reference")})
 
     async def camera_socket(self, request):
+        from soarm_station.web_streams import fixed_preview, requested_preview_size
+        size = requested_preview_size(request.query)
         content,camera=self.image_bytes(request.match_info["id"])
+        if size:
+            content = await asyncio.to_thread(fixed_preview, content, size)
+            if content is None:
+                raise web.HTTPServiceUnavailable(text="Historical preview could not be decoded")
         ws=web.WebSocketResponse(protocols=["soarm_station"],heartbeat=10,max_msg_size=1024)
         await ws.prepare(request)
         try:
             await ws.send_json({"type":"preview_metadata","mock":True,"reference_only":True,"source_time_ns":None,"reference_date":camera["reference_date"]})
             while not ws.closed:
-                await ws.send_bytes(content);await asyncio.sleep(.2)
+                await ws.send_bytes(content)
+                if request.query.get('delivery') == 'latest':
+                    async for message in ws:
+                        if message.type == web.WSMsgType.TEXT and message.data == 'next':
+                            break
+                    else:
+                        break
+                await asyncio.sleep(.2)
         except (ConnectionError,RuntimeError,asyncio.CancelledError):pass
         finally:await ws.close()
         return ws
@@ -361,6 +380,9 @@ def build_app(preview):
             with profile_store.lock:profile_root.cleanup()
         await asyncio.to_thread(close)
     app.on_cleanup.append(close_profiles)
+    async def camera_mapping(_):
+        return preview.response({'active':{}, 'saved':{}, 'labels':{}, 'sources':[], 'revision':'preview'})
+    app.router.add_get('/api/camera-mapping', camera_mapping)
     async def input_hosts(_): return preview.response({'hosts':[]})
     app.router.add_get('/api/input-hosts',input_hosts)
     return app

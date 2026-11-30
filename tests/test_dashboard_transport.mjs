@@ -121,15 +121,17 @@ function fixture(options = {}) {
     }
     send(body) {
       assert.equal(this.readyState, 1);
-      this.sent.push(JSON.parse(body));
+      this.sent.push(body === "next" ? body : JSON.parse(body));
     }
     message(value) {
       this.onmessage?.({
         data: value instanceof Blob ? value : JSON.stringify(value),
       });
     }
-    close() {
+    close(code, reason) {
       if (this.readyState === 3) return;
+      this.closeCode=code;
+      this.closeReason=reason;
       this.readyState = 3;
       this.onclose?.({});
     }
@@ -425,15 +427,16 @@ for (const accepted of [true,false]) test(`scoped handoff stops local targets be
   f.setRoute(call=>{
     if(call.path==='/api/hold'){
       arrived=true;assert.equal(ws.readyState,1,'EOF must not clear owner before conditional hold');
-      assert.equal(call.body.operation_id,'op-manual');return gate.promise;
+      assert.equal(call.body.operation_id,'op-manual');assert.equal(call.body.client_stop_reason,'control_hidden');return gate.promise;
     }
   });
-  const holding=f.client.hold('arm1',{controller_session:'session1',operator_session_id:f.client.operatorSessionId,operation_id:'op-manual'});
+  const holding=f.client.hold('arm1',{controller_session:'session1',operator_session_id:f.client.operatorSessionId,operation_id:'op-manual'},'control_hidden');
   await flush();assert(arrived);assert.equal(f.client.currentOperation,null);
   const sent=ws.sent.length;await f.clock.advance(100);assert.equal(ws.sent.length,sent);
   gate.resolve(f.response({success:accepted,message:'Owner changed'}));
   if(accepted)await holding;else await assert.rejects(holding,/Owner changed/);
   assert.equal(ws.readyState,3,'failed requests also close only the captured old socket');
+  assert.equal(ws.closeCode,1000);assert.equal(ws.closeReason,'control_hidden');
 });
 
 test('a late scoped Hold never closes a replacement local stream on the same arm',async()=>{
@@ -1165,12 +1168,15 @@ test("camera URLs decode before publication, retire after display boundary, and 
   });
   const ws = f.sockets[0];
   ws.open();
+  assert.equal(new URL(ws.url).searchParams.get("delivery"), "latest");
   ws.message(new Blob(["one"]));
   await flush();
   assert.equal(frames.length, 0);
+  assert.deepEqual(ws.sent, []);
   decoding[0].resolve();
   await flush();
   assert.equal(frames.length, 1);
+  assert.deepEqual(ws.sent, ["next"]);
   const first = frames[0].url;
   ws.message(new Blob(["two"]));
   await flush();
@@ -1335,6 +1341,174 @@ test("camera connection drops recover without restarting or holding manual contr
   await f.client.disconnect();
 });
 
+test("camera resolution changes replace three previews and retries retain the selection", async () => {
+  const f = fixture();
+  await f.client.connect();
+  const opening = f.client.startManual("arm1");
+  const control = f.sockets[0];
+  control.open();
+  await opening;
+  const operationId = f.client.currentOperation.operationId;
+  const roles = ["forward", "overview", "wrist"];
+  for (const role of roles) f.client.openCamera(role, undefined, "320x240");
+  const previous = f.sockets.slice(1);
+  for (const role of roles) f.client.openCamera(role, undefined, "640x480");
+  assert.ok(previous.every(ws => ws.readyState === 3));
+  const current = f.sockets.slice(4);
+  current.forEach((ws, i) => {
+    const url = new URL(ws.url);
+    assert.equal(url.pathname, "/ws/camera/" + roles[i]);
+    assert.equal(url.searchParams.get("resolution"), "640x480");
+    assert.equal(url.searchParams.get("delivery"), "latest");
+  });
+  current[2].close();
+  await f.clock.advance(500);
+  assert.equal(new URL(f.sockets.at(-1).url).searchParams.get("resolution"), "640x480");
+  assert.equal(f.client.currentOperation.operationId, operationId);
+  assert.equal(control.readyState, 1);
+  await f.client.disconnect();
+});
+
+test("a pending camera handshake has ten seconds and then falls back directly to HTTPS", async () => {
+  const f = fixture();
+  f.setRoute(call => call.path === "/api/cameras/wrist.jpg" ? new Promise(() => {}) : undefined);
+  await f.client.connect();
+  const states = [];
+  const stop = f.client.openCamera("wrist", event => states.push(event), "320x240");
+  await f.clock.advance(9999);
+  assert.equal(f.sockets[0].readyState, 0);
+  assert.equal(f.calls.filter(call => call.path.endsWith(".jpg")).length, 0);
+  await f.clock.advance(1);
+  assert.equal(f.sockets[0].readyState, 3);
+  assert.equal(f.sockets.length, 1);
+  assert.equal(states.at(-1).transport, "HTTPS");
+  assert.match(states.at(-1).reason, /handshake timed out after 10 s/);
+  assert.equal(f.calls.filter(call => call.path.endsWith(".jpg")).length, 1);
+  stop();
+  await f.client.disconnect();
+});
+
+test("opening near the handshake deadline starts a fresh five-second first-frame timer", async () => {
+  const f = fixture();
+  await f.client.connect();
+  const states = [];
+  f.client.openCamera("wrist", event => states.push(event));
+  await f.clock.advance(9500);
+  f.sockets[0].open();
+  await f.clock.advance(4999);
+  assert.equal(f.sockets[0].readyState, 1);
+  await f.clock.advance(1);
+  assert.equal(f.sockets[0].readyState, 3);
+  assert.match(states.at(-1).reason, /opened but no usable frame/);
+  assert.equal(states.at(-1).transport, "WebSocket");
+  await f.client.disconnect();
+});
+
+test("a WebSocket failure exposes its observed close code and connection phase", async () => {
+  const f = fixture();
+  await f.client.connect();
+  const states = [];
+  f.client.openCamera("overview", event => states.push(event));
+  f.sockets[0].onerror({});
+  f.sockets[0].readyState = 3;
+  f.sockets[0].onclose({code:1006});
+  assert.match(states.at(-1).reason, /failed during handshake \(1006\)/);
+  await f.clock.advance(500);
+  f.sockets[1].open();
+  f.sockets[1].readyState = 3;
+  f.sockets[1].onclose({code:1001});
+  assert.match(states.at(-1).reason, /closed before its first frame \(1001\)/);
+  await f.client.disconnect();
+});
+
+test("two failed camera sockets fall back to bounded authenticated HTTPS with the selected resolution", async () => {
+  const f = fixture();
+  const requests = [];
+  const frames = [];
+  f.setRoute(call => {
+    if (!call.path.startsWith("/api/cameras/")) return undefined;
+    const reply = deferred();
+    requests.push({ call, reply });
+    return reply.promise;
+  });
+  const jpeg = stamp => ({ ok: true, headers: new Headers({ "X-Source-Time-Ns": stamp }), blob: async () => new Blob(["JPEG"]) });
+  await f.client.connect(TOKEN);
+  const close = f.client.openCamera("wrist", frame => frames.push(frame), "480x360");
+  f.sockets[0].close();
+  await f.clock.advance(500);
+  f.sockets[1].close();
+  await flush();
+  assert.equal(requests.length, 1);
+  const first = requests[0].call;
+  assert.equal(first.path, "/api/cameras/wrist.jpg");
+  assert.equal(first.query, "?resolution=480x360");
+  assert.equal(first.headers.Authorization, "Bearer " + TOKEN);
+  assert.equal(first.cache, "no-store");
+  assert.equal(first.redirect, "error");
+  await f.clock.advance(1000);
+  assert.equal(requests.length, 1, "one outstanding image request");
+  requests[0].reply.resolve(jpeg("1796000000000000001"));
+  await flush();
+  const displayed = () => frames.filter(frame => frame.state === "frame");
+  assert.equal(displayed()[0].transport, "HTTPS");
+  assert.equal(displayed()[0].sourceTimeNs, "1796000000000000001");
+  await f.clock.advance(149);
+  assert.equal(requests.length, 1);
+  await f.clock.advance(1);
+  requests[1].reply.resolve(jpeg("1796000000000000001"));
+  await flush();
+  assert.equal(displayed().length, 1, "duplicate source timestamp is not replayed");
+  await f.clock.advance(150);
+  requests[2].reply.resolve(jpeg("1796000000000000002"));
+  await flush();
+  assert.equal(displayed().length, 2);
+  await f.clock.advance(150);
+  assert.equal(requests.length, 4);
+  close();
+  assert.equal(requests[3].call.signal.aborted, true);
+  requests[3].reply.resolve(jpeg("1796000000000000003"));
+  await f.clock.advance(12000);
+  assert.equal(displayed().length, 2);
+  assert.equal(requests.length, 4);
+  assert.equal(f.urls.size, 0);
+  await f.client.disconnect();
+});
+
+test("replacing an HTTPS camera aborts its request and restarts with the new resolution", async () => {
+  const f = fixture();
+  await f.client.connect();
+  let request;
+  f.setRoute(call => {
+    if (call.path === "/api/cameras/overview.jpg") { request = call; return new Promise(() => {}); }
+  });
+  f.client.openCamera("overview", undefined, "320x240");
+  f.sockets[0].close();
+  await f.clock.advance(500);
+  f.sockets[1].close();
+  await flush();
+  f.client.openCamera("overview", undefined, "640x480");
+  assert.equal(request.signal.aborted, true);
+  assert.equal(new URL(f.sockets.at(-1).url).searchParams.get("resolution"), "640x480");
+  await f.client.disconnect();
+});
+
+test("HTTPS camera errors explain the HTTP failure without affecting the control grant", async () => {
+  const f = fixture();
+  await f.client.connect();
+  f.setRoute(call => call.path === "/api/cameras/forward.jpg" ? f.response({}, 503) : undefined);
+  const states = [];
+  f.client.openCamera("forward", state => states.push(state), "160x120");
+  f.sockets[0].close();
+  await f.clock.advance(500);
+  f.sockets[1].close();
+  await flush();
+  assert.equal(states.at(-1).transport, "HTTPS");
+  assert.match(states.at(-1).reason, /HTTP 503/);
+  assert.equal(f.client.connected, true);
+  assert.equal(f.calls.some(c => ["/api/permission", "/api/hold", "/api/operate"].includes(c.path)), false);
+  await f.client.disconnect();
+});
+
 test("a silent camera retries and explicit close cancels all further retries", async () => {
   const f = fixture();
   await f.client.connect();
@@ -1382,6 +1556,8 @@ test("a late camera decode from a dropped socket cannot replace its new stream",
   f.sockets[0].close();
   await f.clock.advance(500);
   f.sockets[1].message(new Blob(["new-frame"]));
+  await flush();
+  assert.equal(frames.length, 1, "a hung decode from the lost socket cannot block its replacement");
   pending.resolve();
   await flush();
   assert.equal(frames.length, 1);

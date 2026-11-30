@@ -101,3 +101,29 @@ test('difference lines render behind existing measured, target and fault layers'
   assert.deepEqual(circles.map(n=>n.attributes.fill),['#a5a5a0','#d9231b']);
   assert.equal(circles[1].attributes['data-issue'],'fault');
 });
+
+test('FK joint and accessible labels distinguish previous warnings from a simultaneous fault', t => {
+  documentFixture(t);
+  const tip=[.05,.03,.08];
+  const geometry={...pose([joint('wrist',tip)]), position_m:tip,tcp:{position_m:tip},
+    rotation_matrix:[[1,0,0],[0,1,0],[0,0,1]], segments:[]};
+  const owner=view(geometry,null);
+  const elements=new Map();
+  owner.element={querySelector(selector){if(!elements.has(selector))elements.set(selector,new Element());return elements.get(selector);}};
+  owner.issues=new JointIssueColors();
+  const apply=motion_issue=>{
+    const motor={name:'wrist',source_state:'measured',motion_issue};
+    owner.motorRows=new Map([['wrist',motor]]); owner.issues.update([motor]); owner.draw();
+    return owner.svg.children.find(n=>n.attributes['data-joint']==='wrist'&&n.tag==='circle');
+  };
+  let circle=apply({active:true,feedback_fresh:true,kind:'stall',code:'TRACKING_NOT_PROGRESSING'});
+  assert.equal(circle.attributes.fill,'#805600');assert.match(circle.children[0].textContent,/Tracking warning/);
+  circle=apply({state:'unknown',feedback_fresh:true});
+  assert.equal(circle.attributes['data-severity'],'warning');
+  assert.match(elements.get('.fk-status').textContent,/Previous tracking warning/);
+  circle=apply({active:true,feedback_fresh:true,kind:'fault',code:'SERVO_PROTECTION'});
+  assert.equal(circle.attributes.fill,'#d9231b');
+  assert.ok(owner.svg.children.some(n=>n.tag==='circle'&&n.attributes.stroke==='#805600'));
+  assert.match(circle.children[0].textContent,/Previous tracking warning/);
+  assert.match(circle.children[0].textContent,/Servo protection/);
+});

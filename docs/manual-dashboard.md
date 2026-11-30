@@ -2,8 +2,8 @@
 
 The Control tab selects Joint targets, IK keyboard jog or Leader arm from one dropdown.
 The shared lower panel renders the configured URDF as a projected skeleton on
-white: black measured joints/links, gray dashed target, red specifically reported
-motor fault/stall. Drag orbits; wheel zooms; Reset restores the view. The schematic
+white with black measured joints and links, a gray dashed target, amber tracking
+warnings and red reported motor faults. Drag orbits; wheel zooms; Reset restores the view. The schematic
 is FK, not a collision model. Unknown/stale telemetry never invents or clears an
 issue. The marker returns to black only after current following/reference and
 health evidence clears that kind of issue. Generic errors remain generic.
@@ -83,15 +83,16 @@ to the corresponding jog buttons.
 
 ### Display-only tracking indicators
 
-The native snapshot now exposes the controller's existing per-joint no-progress
-ages. An ACTIVE, fresh, lead-limited body joint with admitted-reference error
-above its normal tolerance and at least 1 s without measured progress is shown red
-as `TRACKING_NOT_PROGRESSING`. `manual_control.stall_indicator_s` may tune the
-indicator threshold. The controller's existing outside-envelope tracking state
-also appears red for the affected body joint. These diagnostics do not add a
-stall-stop deadline, throttle input or change motor limits. Ordinary lead
-limiting and normal gripper contact are not labeled as stalls. Recovery still
-requires fresh following feedback within tolerance; stale data cannot clear it.
+An amber tracking warning means that a body joint's measured position stayed
+outside the configured goal tolerance without sufficient measured progress
+during an active operation. The default indicator delay is one second
+(`manual_control.stall_indicator_s`). The warning is informational. The arm
+continues processing fresh, valid gamepad and direct commands. The Operations
+error count excludes this warning.
+
+A previous warning stays visible until fresh tracking evidence clears it.
+The tooltip preserves the observed tracking error and duration. Red indicators
+identify separately reported errors such as servo protection faults.
 The FK view requests fresh geometry up to 20 Hz, independently of 100 Hz control.
 
 ### End-effector axes — November 13, 2026
@@ -126,3 +127,21 @@ Projection tests cover orthonormality, right×up=back, above-table elevation and
 depth ordering. At the inspected arm pose, the 0→100% opening projects rightward
 instead of leftward. This is a browser-only correction; no service reload or
 physical movement is needed.
+
+## Diagnose a control owner disconnect
+
+The Pi dashboard writes a `Control stream closed` journal entry for each
+admitted control WebSocket. Inspect it near the reported hold time:
+
+```bash
+journalctl --user -u soarm-station.service --since '15 minutes ago' | grep -E 'Control (hold|stream closed)'
+```
+
+`peer_close` records a WebSocket close frame. A supported, browser-reported
+reason such as `tab_hidden`, `control_hidden` or `page_exit` identifies the
+client action when its message arrives. `socket_eof` and `transport_error`
+can occur without a close frame and cannot identify what interrupted the link.
+Look for a matching `Control hold` record when a scoped Hold reached the Pi
+before the socket closed. The operation ID and last forwarded sequence can be
+compared with the native owner's hold context. The last reported accepted
+sequence is sampled feedback and may lag the most recent input.

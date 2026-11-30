@@ -24,17 +24,25 @@ from soarm_station.graph_observer import GraphObserver
 from soarm_station.rpc_trace import RpcTraceClient,rpc_trace_socket
 from soarm_station.subscription_activity import SubscriptionActivity,observe_subscription
 from soarm_station.web_access import dashboard_access_middleware
-from soarm_station.web_streams import stream_camera_frames
+from soarm_station.web_streams import fixed_preview, requested_preview_size, stream_camera_frames
 from soarm_station.manual_http import ManualRoutes
 from soarm_station.leader_gateway import LeaderHostRegistry,native_start_state
 from soarm_station.policy_manager import PolicyManager
 from soarm_station.policy_http import mount_policy_routes
 from soarm_station.ipc import Client
+from soarm_station.policy_common import PolicyError
 from soarm_station.readiness import project_readiness
 from soarm_station.http_operations import OperationRequests,RequestConflict
 from soarm_station.browser_leader_profiles import mount_browser_leader_routes
 
-ASSET_NAMES=frozenset(('app.js','graph.js','transport.js','styles.css','camera-layout.js','payload-model.js','manual-panel.js','browser-leader-panel.js','leader-serial.js','gamepad-panel.js','gamepad-input.js','fk-view.js','policy-management.js','policy-management.css','policy-draft.js','policy-api.js','yaml-vendor.js','LICENSE-yaml.txt'))
+ASSET_NAMES=frozenset(('app.js','graph.js','transport.js','styles.css','camera-layout.js','camera-mapping.js','payload-model.js','manual-panel.js','browser-leader-panel.js','leader-serial.js','gamepad-panel.js','gamepad-input.js','fk-view.js','policy-management.js','policy-management.css','policy-draft.js','policy-api.js','yaml-vendor.js','LICENSE-yaml.txt'))
+
+# Only these browser-reported labels may be written to the station journal.
+CONTROL_STOP_REASONS = frozenset({
+    'operator_hold', 'control_hidden', 'tab_hidden', 'page_exit', 'browser_leader_stop',
+    'client_disconnect', 'operation_retired', 'operation_result', 'client_retired',
+    'client_error', 'leader_sample_error',
+})
 
 def asdict(m):return dict(message_to_ordereddict(m))
 def telemetry_view(config,upload):
@@ -65,6 +73,14 @@ async def resolved(f,timeout=5):
         await asyncio.sleep(.005)
     return f.result()
 
+async def snapshot_response(snapshot):
+    body = await asyncio.to_thread(lambda: json.dumps(snapshot(), separators=(',', ':')))
+    response = web.Response(text=body, content_type='application/json', zlib_executor_size=8192,
+                            headers={'Cache-Control':'no-store', 'Vary':'Accept-Encoding'})
+    response.enable_compression()
+    return response
+
+
 async def bind_control_owner(socket_path,binding):
     """Keep an operation-scoped native connection alive for the WebSocket.
 
@@ -92,7 +108,7 @@ class DashboardNode(BaseNode):
     def __init__(self):
         super().__init__('dashboard_node');self.states={};self.inference={};self.joints={};self.images={};self.events=[];self.upload={};self.workflows={};self.decisions=[];self.goals={};self.stopping=False
         self.motor_records={};self.motor_record_errors={};self.public_resources=resources(self.config)
-        self.component_diagnostics={};self.readiness_receipts={}
+        self.camera_cutoffs={};self.component_diagnostics={};self.readiness_receipts={}
         self.policy_manager=PolicyManager(self.config,resources=lambda:self.public_resources,bridge=Client(self.config['socket']))
         self.subscription_activity=SubscriptionActivity()
         rpc_provider=RpcTraceClient(rpc_trace_socket(self.config)) if self.config.get('rpc_trace',{}).get('enabled',True) else None
@@ -131,6 +147,7 @@ class DashboardNode(BaseNode):
         else:self.readiness_receipts.pop(key,None)
     def receive_image(self,name,message):
         stamp=message.header.stamp.sec*10**9+message.header.stamp.nanosec
+        if stamp < self.camera_cutoffs.get(name, 0):return
         self.images[name]=(bytes(message.data),stamp)
         # Readiness is about new source frames, not repeated cached publications.
         self.source_receipt('image:'+name,message.header.stamp)
@@ -167,6 +184,33 @@ class DashboardNode(BaseNode):
         app.router.add_post('/api/workflows',self.start_workflow);app.router.add_get('/api/cameras/{id}.jpg',self.image)
         app.router.add_get('/ws/control',self.control);app.router.add_get('/ws/camera/{id}',self.camera_stream)
         app.router.add_get('/assets/{file}',self.asset)
+        async def camera_mapping(request):
+            change = None
+            if request.method == 'POST':
+                change = await request.json()
+                if not isinstance(change, dict):
+                    raise ValueError('Camera mapping change must be an object.')
+            def query():
+                client = Client(self.config['socket'])
+                try:
+                    return client.call('camera_mapping', change=change)
+                finally:
+                    client.close()
+            try:
+                result = await asyncio.to_thread(query)
+            except PolicyError as exc:
+                return web.Response(text=exc.message, status=exc.status)
+            except (OSError, EOFError):
+                raise web.HTTPServiceUnavailable(text='Camera owner is unavailable.')
+            for role, cutoff in result.get('changed_at_ns', {}).items():
+                self.camera_cutoffs[role] = max(self.camera_cutoffs.get(role, 0), cutoff)
+                # Keep any first frame that already arrived from the replacement.
+                if self.images.get(role, (None, 0))[1] < cutoff:
+                    self.images.pop(role, None)
+                    self.readiness_receipts.pop('image:'+role, None)
+            return web.json_response(result, headers={'Cache-Control':'no-store'})
+        app.router.add_get('/api/camera-mapping', camera_mapping)
+        app.router.add_post('/api/camera-mapping', camera_mapping)
         app.router.add_get('/api/resources',self.api_resources)
         app.router.add_get('/api/graph',self.graph_status);app.router.add_get('/api/v1/ros/graph',self.graph_status)
         app.router.add_post('/api/graph/sample',self.graph_sample);app.router.add_post('/api/v1/ros/sample',self.graph_sample)
@@ -229,7 +273,7 @@ class DashboardNode(BaseNode):
             for arm in value['arms']:arm['profile_ids']=[p['id'] for p in value['profiles'] if p.get('arm_id')==arm['id']]
         return value
     async def api_resources(self,request):return web.json_response(await asyncio.to_thread(self.resource_view))
-    async def graph_status(self,request):return web.json_response(self.graph_observer.snapshot(),headers={'Cache-Control':'no-store'})
+    async def graph_status(self,request):return await snapshot_response(self.graph_observer.snapshot)
     async def graph_sample(self,request):
         body=await request.json()
         if not isinstance(body,dict):raise ValueError('JSON object required')
@@ -246,7 +290,7 @@ class DashboardNode(BaseNode):
         'readiness':project_readiness(self.config,dict(self.states),dict(self.readiness_receipts),dict(self.component_diagnostics),
             self.leader_registry.snapshot()['hosts'] if hasattr(self,'leader_registry') else [],time.monotonic()),
         'motor_status':render_motors(self.config,dict(self.motor_records),dict(self.joints),dict(self.states),time.time_ns(),dict(self.motor_record_errors)),'device_id':self.config['device_id'],'arms':dict(self.states),'inference':dict(self.inference),'joints':dict(self.joints),'cameras':list(self.images),'upload':telemetry_view(self.config,self.upload),'events':list(self.events),'workflows':dict(self.workflows),'decisions':list(self.decisions)}
-    async def status(self,r):return web.json_response(await asyncio.to_thread(self.state))
+    async def status(self,r):return await snapshot_response(self.state)
     async def history(self,r):
         q=QueryHistory.Request();q.arm_id=r.query.get('arm','');q.after_sequence=int(r.query.get('after',0));q.page_size=min(500,int(r.query.get('limit',100)))
         value=asdict(await resolved(self.history_client.call_async(q)))
@@ -269,7 +313,13 @@ class DashboardNode(BaseNode):
                 raise ValueError('operation_id must identify the owned operation or be null before admission')
             result=self.leader_registry.hold_callback(b['arm_id'],b['controller_session'],b['operator_session_id'],operation)
             if inspect.isawaitable(result):result=await result
-            return web.json_response(result if isinstance(result,dict) else {'success':bool(result)})
+            response = result if isinstance(result,dict) else {'success':bool(result)}
+            cause = b.get('client_stop_reason')
+            if isinstance(cause, str) and cause in CONTROL_STOP_REASONS:
+                self.get_logger().info('Control hold ' + json.dumps({
+                    'arm': b['arm_id'][:64], 'operation': operation, 'browser_reason': cause,
+                    'hold_acknowledged': bool(response.get('success'))}))
+            return web.json_response(response)
         return web.json_response(asdict(await resolved(self.hold_client.call_async(Hold.Request(arm_id=b['arm_id'])))))
     async def torque(self,r):
         body=await r.json()
@@ -339,16 +389,38 @@ class DashboardNode(BaseNode):
         b=await r.json();g=ExecuteWorkflow.Goal();g.context.schema_version=1;g.context.arm_id=b['arm_id'];g.context.operator_session_id=b.get('operator_session_id','browser');g.definition_id=b['definition_id']
         h=await resolved(self.workflow.send_goal_async(g));return web.json_response({'accepted':h.accepted})
     async def image(self,r):
-        n=r.match_info['id']
-        if n not in self.images:raise web.HTTPNotFound()
-        b,t=self.images[n]
-        return web.Response(body=b,content_type='image/jpeg',headers={'X-Source-Time-Ns':str(t),'Cache-Control':'no-store'})
+        role = r.match_info['id']
+        size = requested_preview_size(r.query)
+        frame = self.images.get(role)
+        if frame is None:
+            if size and any(c['id'] == role for c in self.config['cameras']):
+                raise web.HTTPServiceUnavailable(text='Waiting for a camera frame', headers={'Cache-Control':'no-store'})
+            raise web.HTTPNotFound()
+        data, stamp = frame
+        headers = {'X-Source-Time-Ns':str(stamp), 'Cache-Control':'no-store'}
+        if size:
+            def check_fresh():
+                age_ns = time.time_ns() - stamp
+                if not 0 <= age_ns <= 2_000_000_000 or stamp < self.camera_cutoffs.get(role, 0):
+                    raise web.HTTPServiceUnavailable(text='Camera frame is stale', headers=headers)
+            check_fresh()
+            data = await asyncio.to_thread(fixed_preview, data, size) if data else None
+            if data is None:
+                raise web.HTTPServiceUnavailable(text='Camera preview could not be decoded', headers=headers)
+            check_fresh()  # Resize could wait behind other readers or a remap.
+        return web.Response(body=data, content_type='image/jpeg', headers=headers)
     async def camera_stream(self,r):
         n=r.match_info['id']
         return await stream_camera_frames(r,lambda:self.images.get(n),lambda:self.stopping)
     async def control(self,r):
         ws=web.WebSocketResponse(protocols=['soarm_station'],max_msg_size=262144,heartbeat=10,receive_timeout=2);await ws.prepare(r)
         arm='';h=None;feedback={};principal=uuid.uuid4().hex;control_owner=None
+        started=time.monotonic()
+        cause='socket_ended'
+        peer_code=None
+        browser_reason=None
+        error_type=None
+        last_forwarded=None
         try:
             b=await ws.receive_json(timeout=5);arm=b['arm_id']
             if b['operation_type']!='DIRECT' or b['mode']!='STREAM':raise ValueError('Remote control uses DIRECT STREAM')
@@ -381,7 +453,6 @@ class DashboardNode(BaseNode):
                 try:m=await ws.receive(timeout=.005)
                 except asyncio.TimeoutError:continue
                 if m.type==web.WSMsgType.TEXT:
-                    import json
                     import math
                     d=None
                     try:
@@ -425,12 +496,35 @@ class DashboardNode(BaseNode):
                         await ws.send_json(rejection)
                         continue
                     self.command.publish(converted)
+                    last_forwarded=d['sequence']
                 elif m.type==web.WSMsgType.BINARY:
                     await ws.send_json({'type':'input_rejected','reason':'Control frames must be JSON text'})
-                elif m.type in (web.WSMsgType.CLOSE,web.WSMsgType.CLOSED,web.WSMsgType.ERROR):break
+                elif m.type == web.WSMsgType.CLOSE:
+                    cause='peer_close'
+                    peer_code=m.data
+                    browser_reason=m.extra if m.extra in CONTROL_STOP_REASONS else None
+                    break
+                elif m.type in (web.WSMsgType.CLOSED,web.WSMsgType.CLOSING,web.WSMsgType.ERROR):
+                    cause='socket_error' if m.type == web.WSMsgType.ERROR else 'socket_eof'
+                    if isinstance(m.data, Exception):error_type=type(m.data).__name__
+                    break
             if result.done() and not ws.closed:
+                cause='operation_result'
                 await ws.send_json({'type':'result','result':asdict(result.result().result)})
+            elif self.stopping and cause=='socket_ended':
+                cause='dashboard_shutdown'
+            if error_type is None and ws.exception() is not None:
+                error_type=type(ws.exception()).__name__
+                if cause=='socket_ended':cause='socket_error'
+        except ConnectionError as exc:
+            cause='transport_error'
+            error_type=type(exc).__name__
+        except asyncio.CancelledError:
+            cause='handler_cancelled'
+            raise
         except Exception as exc:
+            cause='handler_error'
+            error_type=type(exc).__name__
             if not ws.closed:await ws.send_json({'type':'error','reason':str(exc)[:512]})
         finally:
             try:
@@ -441,7 +535,16 @@ class DashboardNode(BaseNode):
                 finally:
                     # Both cleanup paths remain operation-scoped. Even an action
                     # cancellation error must close the native lifetime and WS.
-                    await ws.close()
+                    try:await ws.close()
+                    finally:
+                        if h is not None:
+                            self.get_logger().info('Control stream closed ' + json.dumps({
+                                'arm': arm, 'operation': feedback.get('operation_id'),
+                                'source': 'browser_leader' if browser_leader else semantics,
+                                'cause': cause, 'peer_close_code': peer_code, 'browser_reason': browser_reason,
+                                'error_type': error_type, 'duration_s': round(time.monotonic()-started, 2),
+                                'last_forwarded_sequence': last_forwarded,
+                                'last_reported_accepted_sequence': feedback.get('last_sequence')}))
         return ws
     def destroy_node(self):
         self.graph_observer.close()

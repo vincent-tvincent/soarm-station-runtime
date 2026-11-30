@@ -20,12 +20,22 @@ class GraspAttempt:
         self.peak_opening = 0.0
         self.next_status_read = 0.0
         self.last_tick = None
+        self.last_full_close = None
         self.progress_at = None
         self.progress_opening = None
+        self.progress_reason = None
 
     def pause_observation(self):
         self.progress_at = None
         self.last_tick = None
+        self.last_full_close = None
+
+    def _observe_plateau(self, now, measured, reason):
+        if (self.progress_at is None or self.progress_reason != reason or
+                abs(measured - self.progress_opening) >= self.PROGRESS):
+            self.progress_at, self.progress_opening, self.progress_reason = now, measured, reason
+        elif now - self.progress_at >= self.DWELL_S:
+            self.reason = reason
 
     def update(self, now, requested, previous_goal, measured, read_overload):
         """Return a fixed hold setpoint after contact, or None while following."""
@@ -33,13 +43,13 @@ class GraspAttempt:
             return self.held_opening
 
         if self.last_tick is None or now - self.last_tick > self.MAX_SAMPLE_GAP_S:
-            self.progress_at = None
+            self.pause_observation()
         self.last_tick = now
-        # Picking up the trigger with the jaw already closed can request 0% on
-        # the very first tick. Arm only from an opening that the jaw and its
-        # issued goal both reached, with a margin for closed-stop encoder noise.
+        # A pickup inside the settled-endpoint band cannot demonstrate a
+        # closing stroke until both the jaw and its goal have opened past
+        # it by the same margin used to distinguish motion from encoder noise.
         confirmed_opening = min(measured, previous_goal)
-        if confirmed_opening > self.CLOSED_OPENING + self.PROGRESS:
+        if confirmed_opening > self.DEMAND_GAP + self.PROGRESS:
             self.peak_opening = max(self.peak_opening, confirmed_opening)
         if self.direction_reference is None:
             self.direction_reference = requested
@@ -47,25 +57,35 @@ class GraspAttempt:
             self.opening = requested > self.direction_reference
             self.direction_reference = requested
 
-        if self.opening or self.peak_opening - requested < self.PROGRESS:
+        closing = not self.opening and self.peak_opening - requested >= self.PROGRESS
+        previous_close = self.last_full_close
+        self.last_full_close = requested if closing and requested <= 0.5 else None
+        full_goal = self.last_full_close is not None and previous_goal <= requested + 0.1
+        # A release may arrive on the same tick that the previous goal first
+        # reaches the measured endpoint. Use only the immediately preceding
+        # closing demand, and require the issued goal to have caught up to it.
+        tight_goal = full_goal
+        if previous_close is not None and requested > previous_close:
+            tight_goal = previous_goal <= previous_close + 0.1
+        if tight_goal and measured <= self.CLOSED_OPENING:
+            self.reason = 'FULLY_CLOSED'
+        elif not closing:
             self.progress_at = None
             return None
-        if requested <= 0.5 and previous_goal <= requested + 0.1 and measured <= self.CLOSED_OPENING:
-            self.reason = 'FULLY_CLOSED'
-        elif measured - max(previous_goal, requested) >= self.PROGRESS:
-            if read_overload is not None and now >= self.next_status_read:
+        else:
+            demand_gap = measured - max(previous_goal, requested)
+            if demand_gap >= self.PROGRESS and read_overload is not None and now >= self.next_status_read:
                 overloaded = read_overload()
                 self.next_status_read = now + (1.0 if overloaded is None else 0.1)
                 if overloaded:
                     self.reason = 'SERVO_OVERLOAD'
-            if measured - max(previous_goal, requested) < self.DEMAND_GAP:
-                self.progress_at = None
-            elif self.progress_at is None or abs(measured - self.progress_opening) >= self.PROGRESS:
-                self.progress_at, self.progress_opening = now, measured
-            elif not self.reason and now - self.progress_at >= self.DWELL_S:
-                self.reason = 'NO_JAW_PROGRESS'
-        else:
-            self.progress_at = None
+            if not self.reason:
+                if full_goal and self.CLOSED_OPENING < measured <= self.DEMAND_GAP:
+                    self._observe_plateau(now, measured, 'FULLY_CLOSED')
+                elif demand_gap >= self.DEMAND_GAP:
+                    self._observe_plateau(now, measured, 'NO_JAW_PROGRESS')
+                else:
+                    self.progress_at = None
 
         if self.reason:
             # Back off excess position error while keeping a small amount of

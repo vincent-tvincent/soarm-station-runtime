@@ -158,7 +158,8 @@ export class GamepadPanel {
   suspend({keepAutomaticLock = true} = {}) {
     this.sourceEpoch++; this.lastSolveAt = null; this.pendingMotion = null; this.needsNeutral = true; this.output = null;
     const reason = this.engine.lockReason;
-    const locked = this.engine.gripperState === 'locked' && (keepAutomaticLock || !reason);
+    const holding = this.engine.gripperState === 'locked' || this.engine.gripperState === 'takeover';
+    const locked = holding && (keepAutomaticLock || !reason);
     const opening = locked && this.engine.heldClosing !== null
       ? 100 * (1 - this.engine.heldClosing) : this.heldOpening();
     this.engine.reset(opening, this.raw);
@@ -216,6 +217,7 @@ export class GamepadPanel {
     this.output = this.engine.sample(raw, {
       enabled: focused && this.manual.mode === 'gamepad' && this.manual.isOwnStream() && !this.manual.busy,
       allowSelection: focused && !this.manual.busy,
+      allowTakeover: !this.needsNeutral,
       heldOpening: this.heldOpening(),
     });
     if (this.output.source_lost) { this.loseDevice(); return; }
@@ -317,16 +319,33 @@ export class GamepadPanel {
     gripMeter.querySelector('i').style.width=`${valid?percent(this.engine.liveGrip):0}%`;
     gripMeter.setAttribute('aria-valuenow',String(valid?percent(this.engine.liveGrip):0));
     const marker=this.el('gamepad-grip-pickup');
-    marker.hidden=!valid||this.engine.gripperState!=='pickup'||this.engine.pickupThreshold===null||!this.manual.isOwnStream();
-    marker.style.left=`${percent(this.engine.pickupThreshold)}%`;
-    const state=this.engine.gripperState;
-    this.el('gamepad-grip-state').textContent=!this.manual.isOwnStream()?'Not started':state==='locked'?(this.engine.lockReason?'Auto-locked':'Locked'):state==='pickup'?'Waiting for pickup':'Following';
+    const state=this.engine.gripperState, running=this.manual.isOwnStream();
+    const threshold=state==='takeover'?this.engine.heldClosing:this.engine.pickupThreshold;
+    marker.hidden=!valid || !running || !['pickup','takeover'].includes(state) || threshold===null;
+    marker.style.left=`${percent(threshold)}%`;
     const selected=this.engine.activeTrigger==='right'?'RT / R2':'LT / L2';
-    this.el('gamepad-grip-note').textContent=!this.manual.isOwnStream()?`${selected} selected · Start holds the current opening.`:state==='locked'?`Opening held at ${Math.round(this.heldOpening()??0)}%.`:state==='pickup'?`Squeeze ${selected} past ${percent(this.engine.pickupThreshold)}% to take over.`:`${selected} · opening target ${Math.round(this.output?.gripper_target??this.heldOpening()??0)}%`;
-    if (this.manual.isOwnStream() && state === 'locked' && this.engine.lockReason) {
-      const reason = {SERVO_OVERLOAD:'Servo overload', NO_JAW_PROGRESS:'Jaw stopped closing', FULLY_CLOSED:'Fully closed'}[this.engine.lockReason];
-      this.el('gamepad-grip-note').textContent = `${reason || 'Grasp held'} · ${percent(1-this.engine.heldClosing)}% opening. X / □ to unlock.`;
+    let gripState, note;
+    if (!running) {
+      gripState='Not started'; note=`${selected} selected · Start holds the current opening.`;
+    } else if (state==='locked' && this.engine.lockReason) {
+      const reason={SERVO_OVERLOAD:'Servo overload', NO_JAW_PROGRESS:'Jaw stopped closing', FULLY_CLOSED:'Fully closed'}[this.engine.lockReason];
+      gripState='Auto-locked';
+      note=`${reason || 'Grasp held'} · ${percent(1-this.engine.heldClosing)}% opening. Release ${selected}, then squeeze fully to take over, or press X / □.`;
+    } else if (state==='locked') {
+      gripState='Locked'; note=`Opening held at ${Math.round(this.heldOpening()??0)}%. X / □ to unlock.`;
+    } else if (state==='takeover') {
+      gripState='Takeover accepted';
+      note=threshold===1?`Ease off full squeeze on ${selected} to open the jaw.`
+                        :`Release ${selected} to the marker at ${percent(threshold)}% squeeze to open the jaw.`;
+    } else if (state==='pickup') {
+      gripState='Waiting for pickup';
+      note=threshold===1?`Release ${selected}, then squeeze fully to take over.`
+                        :`Squeeze ${selected} to the ${percent(threshold)}% marker to take over.`;
+    } else {
+      gripState='Following'; note=`${selected} · opening target ${Math.round(this.output?.gripper_target??this.heldOpening()??0)}%`;
     }
+    this.el('gamepad-grip-state').textContent=gripState;
+    this.el('gamepad-grip-note').textContent=note;
     const lock=this.el('gamepad-grip-lock');lock.firstChild.textContent=state==='locked'?'Unlock gripper ':'Lock gripper ';lock.setAttribute('aria-pressed',String(state==='locked'));
     this.updateControls();
     if(this.active)this.manual.updateControls();

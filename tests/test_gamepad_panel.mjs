@@ -482,3 +482,51 @@ test('focus keeps a grasp but a new gamepad run starts with a fresh trigger pick
   f.poll(raw({lt:.5}));
   assert.ok(f.panel.nativeIntent().gripper_target > 45);
 });
+
+test('gamepad takeover acknowledges the squeeze and keeps only body jog active until the opening crosses', t => {
+  const f=fixture(t),stick=[0,-.54,0,0];
+  f.manual.descriptor.native_jog=true;
+  f.manual.client.currentOperation.operationId='owned-run';
+  f.poll(raw({axes:stick,lt:1}));
+  const first=f.panel.nativeIntent().grasp_attempt;
+  const feedback={operation_id:'owned-run',frozen_grasp_attempt:first,grasp_freeze_reason:'NO_JAW_PROGRESS',jog_gripper_percent:38};
+  f.panel.applyGripFeedback(feedback);
+  f.poll(raw({axes:stick,lt:0}));
+  f.poll(raw({axes:stick,lt:.997}));
+  f.panel.render();
+  const gripState=f.element.querySelector('#gamepad-grip-state'),gripNote=f.element.querySelector('#gamepad-grip-note');
+  assert.equal(gripState.textContent,'Takeover accepted');
+  assert.match(gripNote.textContent,/Release LT \/ L2 to the marker at 62%/);
+  for (const lt of [1,.91,.75,.99]) {
+    f.poll(raw({axes:stick,lt}));
+    const intent=f.panel.nativeIntent();
+    assert.equal(intent.gripper_target,null);
+    assert.equal(intent.grasp_attempt,undefined);
+    assert.ok(intent.translation[0]>0);
+  }
+  f.panel.applyGripFeedback(feedback);
+  assert.equal(f.panel.engine.gripperState,'takeover');
+  f.poll(raw({axes:stick,lt:.6}));const following=f.panel.nativeIntent();
+  assert.ok(following.gripper_target>38);assert.notEqual(following.grasp_attempt,first);
+  f.panel.applyGripFeedback(feedback);
+  assert.equal(f.panel.engine.gripperState,'following');
+  assert.equal(f.calls.stops,0);
+});
+
+test('blur cancels an accepted takeover and a held trigger across resume cannot unlock', t => {
+  const f=fixture(t);f.manual.descriptor.native_jog=true;
+  f.manual.client.currentOperation.operationId='owned-run';
+  f.poll(raw({lt:1}));
+  f.panel.applyGripFeedback({operation_id:'owned-run',frozen_grasp_attempt:f.panel.nativeIntent().grasp_attempt,grasp_freeze_reason:'FULLY_CLOSED',jog_gripper_percent:0});
+  f.poll(raw({lt:0}));f.poll(raw({lt:1}));
+  assert.equal(f.panel.engine.gripperState,'takeover');
+  f.panel.render();
+  assert.match(f.element.querySelector('#gamepad-grip-note').textContent,/Ease off full squeeze/);
+  f.focus(false);f.emit('blur');f.poll(raw({lt:0}));
+  f.focus(true);f.poll(raw({lt:1}));f.poll(raw({lt:1}));
+  assert.equal(f.panel.engine.gripperState,'locked');
+  assert.equal(f.panel.engine.lockReason,'FULLY_CLOSED');
+  assert.equal(f.panel.nativeIntent(),null);
+  f.poll(raw({lt:0}));f.poll(raw({lt:1}));
+  assert.equal(f.panel.engine.gripperState,'takeover');
+});

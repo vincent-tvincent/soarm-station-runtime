@@ -152,6 +152,8 @@ traced endpoint's phase counter, independently of status/feedback.
 Every topic and action block retains its activity history plot. Unknown,
 blocked, idle and observed-active states are distinct.
 
+Graph snapshots use HTTP compression when offered by the viewer. The read-only graph request has a 15-second timeout. The graph releases the browser’s camera streams while visible. Returning to Operations opens fresh camera streams.
+
 A renewable 12-second browser lease keeps shared observations alive, with
 renewal approximately every four seconds. Renewing does not recreate
 subscriptions, reset counters or interrupt observation. Turning Live flow off,

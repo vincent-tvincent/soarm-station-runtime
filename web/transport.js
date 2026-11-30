@@ -59,6 +59,7 @@ export class StationClient {
     manualHz = 100,
     heartbeatMs = 100,
     requestTimeoutMs = 5000,
+    graphRequestTimeoutMs = 15000,
     ackTimeoutMs = 2000,
   } = {}) {
     const g = globalThis;
@@ -90,6 +91,7 @@ export class StationClient {
       operationPollMs,
       heartbeatMs,
       requestTimeoutMs,
+      graphRequestTimeoutMs,
       ackTimeoutMs,
       manualMs: 1000 / manualHz,
     };
@@ -227,7 +229,8 @@ export class StationClient {
     const timer = this.env.setTimeout(() => {
       timedOut = true;
       controller.abort();
-    }, this.timing.requestTimeoutMs);
+    }, body === undefined && ["/api/v1/ros/graph", "/api/graph"].includes(path)
+      ? this.timing.graphRequestTimeoutMs : this.timing.requestTimeoutMs);
     try {
       const response = await this.env.fetch(url, {
         method: body === undefined ? "GET" : "POST",
@@ -308,7 +311,7 @@ export class StationClient {
       throw error;
     }
   }
-  async disconnect() {
+  async disconnect(closeReason = "client_disconnect") {
     const token = this.#token;
     const active=this._active,grants=new Map(this._ownedGrants);
     if(active)grants.set(active.armId,{arm_id:active.armId,controller_session:active.session,
@@ -322,7 +325,7 @@ export class StationClient {
     this._stateEmitTimer = null;
     for (const entry of this._requests)
       if (entry.readOnly) entry.controller.abort();
-    this._stopLocalOperation("disconnected", "Connection closed");
+    this._stopLocalOperation("disconnected", "Connection closed", closeReason === "page_exit" ? closeReason : "client_disconnect");
     for (const id of [...this._cameras.keys()]) this.closeCamera(id);
     this._ownedArms.clear();
     this._ownedGrants.clear();
@@ -475,14 +478,16 @@ export class StationClient {
     }
     return result;
   }
-  async retireOperation(localId) {
+  async retireOperation(localId, cause) {
     const operation=this._active,token=this.#token;
     if(!localId || operation?.localId!==localId)return false;
-    this._stopLocalOperation('stopping','Retiring the canceled local operation');
+    const closeReason = ['tab_hidden','control_hidden','page_exit','browser_leader_stop'].includes(cause)
+      ? cause : 'operation_retired';
+    this._stopLocalOperation('stopping','Retiring the canceled local operation',closeReason);
     if(operation.transport==='http')return this._cancelHttpOperation(operation,token);
     return true;
   }
-  async hold(armId, scope = null) {
+  async hold(armId, scope = null, cause = 'operator_hold') {
     this._requireConnected();
     this._arm(armId);
     // Stop producing targets now, but keep the owned connection alive until
@@ -493,15 +498,18 @@ export class StationClient {
       candidate.operationId === scope.operation_id &&
       candidate.session === scope.controller_session &&
       candidate.principal === scope.operator_session_id)) ? candidate : null;
+    const closeReason = ['tab_hidden','control_hidden','page_exit','browser_leader_stop'].includes(cause)
+      ? cause : 'operator_hold';
     const ownedSocket = scope ? retiring?.ws : null;
     if (ownedSocket) retiring.ws = null;
     if (retiring)
-      this._stopLocalOperation("stopping", "Hold requested");
+      this._stopLocalOperation("stopping", "Hold requested", closeReason);
     let result;
     try {
-      result = await this._request("/api/hold", { arm_id: armId, ...(scope || {}) });
+      result = await this._request("/api/hold", { arm_id: armId, ...(scope || {}),
+        ...(scope && retiring ? {client_stop_reason:closeReason} : {}) });
     } finally {
-      ownedSocket?.close();
+      if(ownedSocket && ownedSocket.readyState < 2)ownedSocket.close(1000, closeReason);
     }
     if (!result.success)
       throw new StationError(
@@ -1325,7 +1333,7 @@ export class StationClient {
         ),
       );
     };
-    ws.onclose = () => {
+    ws.onclose = (event) => {
       opened.reject(
         new StationError(
           "Control socket closed before opening",
@@ -1335,7 +1343,7 @@ export class StationClient {
       if (this._active === op)
         this._stopLocalOperation(
           "stopped",
-          "Control socket closed; permission must be checked before a new operation",
+          `Control socket closed${event?.code ? ` (WebSocket ${event.code})` : ""}; permission must be checked before a new operation`,
         );
     };
     this._later(
@@ -1382,7 +1390,7 @@ export class StationClient {
         }
       } catch (error) {
         if (this._active === op && !op.ending && !op.leaderReads.signal.aborted)
-          this._failOperation(op, error instanceof Error ? error : new Error(String(error)));
+          this._failOperation(op, error instanceof Error ? error : new Error(String(error)), "leader_sample_error");
         return;
       }
     }
@@ -1502,10 +1510,10 @@ export class StationClient {
       detail: result?.reason || "",
     });
     op.finished.resolve(result);
-    this._clearOperation(op);
+    this._clearOperation(op, "operation_result");
     // Successful INLINE deliberately does not send hold or revoke its retained grant.
   }
-  _clearOperation(op) {
+  _clearOperation(op, closeReason = "client_retired") {
     if (this._active === op) this._active = null;
     op.leaderReads?.abort();
     for (const timer of op.timers) this.env.clearTimeout(timer);
@@ -1515,9 +1523,9 @@ export class StationClient {
       op.pending.reject(new StationError("Operation ended", "CANCELED"));
       op.pending = null;
     }
-    if (op.ws && op.ws.readyState < 2) op.ws.close();
+    if (op.ws && op.ws.readyState < 2) op.ws.close(1000, closeReason);
   }
-  _stopLocalOperation(state, detail) {
+  _stopLocalOperation(state, detail, closeReason = "client_retired") {
     const op = this._active;
     if (!op) return;
     if (state === "stopped" && op.transport === "websocket")
@@ -1525,9 +1533,9 @@ export class StationClient {
     op.state = "closed";
     this._operationEvent(op, "closed", { detail, terminalReason: state });
     op.finished.resolve(null);
-    this._clearOperation(op);
+    this._clearOperation(op, closeReason);
   }
-  _failOperation(op, error) {
+  _failOperation(op, error, closeReason = "client_error") {
     if (this._active !== op) return;
     op.state = "error";
     this._operationEvent(op, "error", { detail: error.message });
@@ -1538,7 +1546,7 @@ export class StationClient {
     }
     op.finished.reject(error);
     this._ownedArms.delete(op.armId);
-    this._clearOperation(op);
+    this._clearOperation(op, closeReason);
     // Closing a control WS already closes its exact native ownership binding.
     // HTTP failures retire only their request ID, never the whole arm.
     if(op.transport==='http')void this._cancelHttpOperation(op);
@@ -1564,7 +1572,7 @@ export class StationClient {
     return this.#token ? ["soarm_station", this.#token] : ["soarm_station"];
   }
 
-  openCamera(cameraId, onFrame = this.callbacks.onCamera) {
+  openCamera(cameraId, onFrame = this.callbacks.onCamera, resolution = "") {
     this._requireConnected();
     if (typeof cameraId !== "string" || !cameraId)
       throw new StationError("Camera ID required", "INVALID_INPUT");
@@ -1572,8 +1580,12 @@ export class StationClient {
     const camera = {
       id: cameraId,
       onFrame,
+      resolution,
       closed: false,
-      busy: false,
+      cancelDecode: null,
+      snapshotRequest: null,
+      lastSourceTimeNs: null,
+      socketFrames: 0,
       pending: null,
       urls: new Set(),
       current: null,
@@ -1602,40 +1614,53 @@ export class StationClient {
     if (!this._cameraWanted(camera)) return;
     camera.reconnectTimer = null;
     camera.pending = null;
+    camera.socketFrames = 0;
     camera.times = [];
     camera.lastReceivedAt = this.env.now();
     const epoch = ++camera.epoch;
     let ws;
     try {
+      const query = new URLSearchParams({ delivery: "latest" });
+      if (camera.resolution) query.set("resolution", camera.resolution);
       ws = new this.env.WebSocket(
-        this._url(`/ws/camera/${encodeURIComponent(camera.id)}`, true),
+        this._url(`/ws/camera/${encodeURIComponent(camera.id)}?${query}`, true),
         this._socketProtocols(),
       );
     } catch (error) {
-      this._retryCamera(camera, error.message);
+      this._retryCamera(camera, "Camera WebSocket could not start: " + error.message);
       return;
     }
     camera.ws = ws;
     ws.binaryType = "blob";
     const current = () =>
       this._cameraWanted(camera) && camera.ws === ws && camera.epoch === epoch;
+    let opened = false, received = false, errored = false;
     ws.onopen = () => {
-      if (current())
-        camera.onFrame({ cameraId: camera.id, state: "waiting", url: null });
+      if (!current()) return;
+      opened = true;
+      camera.lastReceivedAt = this.env.now();
+      this._watchCamera(camera, ws, epoch);
+      camera.onFrame({ cameraId: camera.id, state: "waiting", transport: "WebSocket", url: null });
     };
     ws.onmessage = (event) => {
       if (!current() || typeof event.data === "string") return;
+      received = true;
       camera.lastReceivedAt = this.env.now();
       camera.pending = event.data;
       this._cameraDecode(camera);
     };
-    ws.onerror = () => {
-      if (current()) this._retryCamera(camera, "Camera connection interrupted");
+    // Browsers send a generic error before the close event with its diagnostic code.
+    ws.onerror = () => { errored = true; };
+    ws.onclose = (event) => {
+      if (!current()) return;
+      const stage = !opened ? "during handshake" : !received ? "before its first frame" : "after receiving frames";
+      const code = event?.code ? ` (${event.code})` : "";
+      this._retryCamera(camera, `Camera WebSocket ${errored ? "failed" : "closed"} ${stage}${code}`);
     };
-    ws.onclose = () => {
-      if (current()) this._retryCamera(camera, "Camera connection closed");
-    };
-    this._watchCamera(camera, ws, epoch);
+    camera.watchdog = this.env.setTimeout(() => {
+      if (current() && !opened)
+        this._retryCamera(camera, "Camera WebSocket handshake timed out after 10 s", true);
+    }, 10000);
   }
   _watchCamera(camera, ws, epoch) {
     this.env.clearTimeout(camera.watchdog);
@@ -1649,13 +1674,15 @@ export class StationClient {
         )
           return;
         if (this.env.now() - camera.lastReceivedAt >= 5000)
-          this._retryCamera(camera, "No camera frames received");
+          this._retryCamera(camera, camera.socketFrames
+            ? "Camera WebSocket stopped receiving frames for 5 s"
+            : "Camera WebSocket opened but no usable frame arrived for 5 s");
         else this._watchCamera(camera, ws, epoch);
       },
       Math.max(100, 5000 - (this.env.now() - camera.lastReceivedAt)),
     );
   }
-  _retryCamera(camera, reason) {
+  _retryCamera(camera, reason, useSnapshots = false) {
     if (!this._cameraWanted(camera) || camera.reconnectTimer !== null) return;
     const ws = camera.ws;
     camera.ws = null;
@@ -1664,69 +1691,123 @@ export class StationClient {
     this.env.clearTimeout(camera.watchdog);
     camera.watchdog = null;
     if (ws && ws.readyState < 2) ws.close();
-    const delay = Math.min(5000, 500 * 2 ** Math.min(camera.retry++, 4));
+    camera.cancelDecode?.();
+    camera.cancelDecode = null;
+    camera.retry++;
+    const fallback = useSnapshots || camera.retry >= 2;
     camera.onFrame({
       cameraId: camera.id,
       state: "reconnecting",
+      transport: fallback ? "HTTPS" : "WebSocket",
       reason,
-      retryInMs: delay,
+      retryInMs: fallback ? 0 : 500,
       url: null,
     });
-    camera.reconnectTimer = this.env.setTimeout(
-      () => this._openCameraSocket(camera),
-      delay,
-    );
+    if (!this._cameraWanted(camera)) return;
+    if (fallback) {
+      void this._pollCameraImage(camera, camera.epoch);
+    } else {
+      camera.reconnectTimer = this.env.setTimeout(() => this._openCameraSocket(camera), 500);
+    }
   }
-  async _cameraDecode(camera) {
-    if (camera.busy || camera.closed || !camera.pending) return;
-    camera.busy = true;
-    const data = camera.pending,
-      epoch = camera.epoch;
-    camera.pending = null;
-    const blob =
-      data instanceof Blob ? data : new Blob([data], { type: "image/jpeg" });
-    const url = this.env.createObjectURL(blob);
-    camera.urls.add(url);
+
+  async _pollCameraImage(camera, epoch) {
+    if (!this._cameraWanted(camera) || camera.epoch !== epoch) return;
+    camera.reconnectTimer = null;
+    const controller = new AbortController();
+    camera.snapshotRequest = controller;
+    const timeout = this.env.setTimeout(() => controller.abort(), this.timing.requestTimeoutMs);
+    let retryDelay = 150;
     try {
-      await this.env.decodeImage(url);
-      if (camera.closed || epoch !== camera.epoch) {
-        this._releaseCameraURL(camera, url);
-        return;
+      const query = camera.resolution ? "?resolution=" + encodeURIComponent(camera.resolution) : "";
+      const response = await this.env.fetch(this._url(`/api/cameras/${encodeURIComponent(camera.id)}.jpg${query}`), {
+        method: "GET", cache: "no-store", credentials: "same-origin", redirect: "error",
+        headers: { Accept: "image/jpeg", ...(this.#token ? { Authorization: "Bearer " + this.#token } : {}) },
+        signal: controller.signal,
+      });
+      if (!response.ok) throw Error(`Camera snapshot returned HTTP ${response.status}`);
+      const stamp = response.headers.get("X-Source-Time-Ns");
+      if (!stamp || !/^[1-9][0-9]*$/.test(stamp)) throw Error("Camera snapshot is missing its capture timestamp");
+      if (stamp === camera.lastSourceTimeNs) {
+        await response.body?.cancel();
+      } else {
+        const blob = await response.blob();
+        if (!this._cameraWanted(camera) || camera.epoch !== epoch) return;
+        if (await this._showCameraBlob(camera, blob, "HTTPS", stamp))
+          camera.lastSourceTimeNs = stamp;
       }
       camera.retry = 0;
+    } catch (error) {
+      if (!this._cameraWanted(camera) || camera.epoch !== epoch) return;
+      retryDelay = 1000;
+      camera.onFrame({ cameraId: camera.id, state: "reconnecting", transport: "HTTPS",
+        reason: controller.signal.aborted ? "Camera snapshot timed out" : error.message,
+        retryInMs: retryDelay, url: null });
+      camera.retry++;
+    } finally {
+      this.env.clearTimeout(timeout);
+      if (camera.snapshotRequest === controller) camera.snapshotRequest = null;
+      if (this._cameraWanted(camera) && camera.epoch === epoch) {
+        // When both transports are unavailable, retry the primary socket.
+        if (camera.retry >= 5) {
+          camera.retry = 0;
+          camera.reconnectTimer = this.env.setTimeout(() => this._openCameraSocket(camera), retryDelay);
+        } else {
+          camera.reconnectTimer = this.env.setTimeout(() => this._pollCameraImage(camera, epoch), retryDelay);
+        }
+      }
+    }
+  }
+
+  async _cameraDecode(camera) {
+    if (camera.cancelDecode || camera.closed || !camera.pending) return;
+    const data = camera.pending, epoch = camera.epoch;
+    camera.pending = null;
+    try {
+      if (await this._showCameraBlob(camera, data, "WebSocket", null)) {
+        if (++camera.socketFrames >= 3) camera.retry = 0;
+      }
+    } catch (error) {
+      if (!camera.closed && camera.epoch === epoch)
+        this._retryCamera(camera, "Camera JPEG decode failed: " + error.message);
+    }
+    if (camera.closed || camera.epoch !== epoch) return;
+    if (camera.ws?.readyState === 1) {
+      try { camera.ws.send("next"); }
+      catch { this._retryCamera(camera, "Camera connection interrupted"); }
+    }
+    if (camera.pending) void this._cameraDecode(camera);
+  }
+
+  async _showCameraBlob(camera, data, transport, sourceTimeNs) {
+    const epoch = camera.epoch;
+    const blob = data instanceof Blob ? data : new Blob([data], { type: "image/jpeg" });
+    const url = this.env.createObjectURL(blob);
+    camera.urls.add(url);
+    const interrupted = deferred();
+    const cancel = () => interrupted.reject(Error("Camera decode canceled"));
+    camera.cancelDecode = cancel;
+    const timeout = this.env.setTimeout(() => interrupted.reject(Error("Camera JPEG decode timed out")), 5000);
+    try {
+      await Promise.race([this.env.decodeImage(url), interrupted.promise]);
+      if (camera.closed || epoch !== camera.epoch) return false;
       const now = this.env.now();
       camera.times.push(now);
       if (camera.times.length > 30) camera.times.shift();
       const previous = camera.current;
       camera.current = url;
       camera.onFrame({
-        cameraId: camera.id,
-        state: "frame",
-        url,
-        receivedAt: now,
-        fps:
-          camera.times.length > 1 && now > camera.times[0]
-            ? ((camera.times.length - 1) * 1000) / (now - camera.times[0])
-            : null,
-        sourceTimeNs: null,
-        timestampSource: "browser-receipt",
+        cameraId: camera.id, state: "frame", transport, url, receivedAt: now,
+        fps: camera.times.length > 1 && now > camera.times[0]
+          ? ((camera.times.length - 1) * 1000) / (now - camera.times[0]) : null,
+        sourceTimeNs, timestampSource: sourceTimeNs ? "source" : "browser-receipt",
       });
-      // Decode first, then let the consumer install the new URL before retiring the old one.
-      if (previous)
-        this.env.afterPaint(() => this._releaseCameraURL(camera, previous));
-    } catch (error) {
-      this._releaseCameraURL(camera, url);
-      if (!camera.closed && epoch === camera.epoch)
-        camera.onFrame({
-          cameraId: camera.id,
-          state: "decode_error",
-          reason: error.message,
-          url: null,
-        });
+      if (previous) this.env.afterPaint(() => this._releaseCameraURL(camera, previous));
+      return true;
     } finally {
-      if (camera.closed) this._releaseCameraURL(camera, url);
-      camera.busy = false;
-      if (!camera.closed && camera.pending) this._cameraDecode(camera);
+      this.env.clearTimeout(timeout);
+      if (camera.cancelDecode === cancel) camera.cancelDecode = null;
+      if (camera.current !== url || camera.closed) this._releaseCameraURL(camera, url);
     }
   }
   _releaseCameraURL(camera, url) {
@@ -1743,6 +1824,9 @@ export class StationClient {
     camera.reconnectTimer = null;
     camera.watchdog = null;
     ++camera.epoch;
+    camera.snapshotRequest?.abort();
+    camera.cancelDecode?.();
+    camera.cancelDecode = null;
     if (camera.ws && camera.ws.readyState < 2) camera.ws.close();
     for (const url of [...camera.urls]) this._releaseCameraURL(camera, url);
   }

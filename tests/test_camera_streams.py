@@ -10,22 +10,78 @@ from soarm_station.web_streams import stream_camera_frames
 
 
 class CameraStreamTests(unittest.IsolatedAsyncioTestCase):
-    async def client(self,*,idle=False):
+    async def client(self,*,idle=False,heartbeat=.05):
         state={'stop':False,'sequence':0};finished=asyncio.Event()
         def frame():
             if idle:return None
             state['sequence']+=1
-            return b'\xff\xd8fake-jpeg',state['sequence']
+            return state.get('payload',b'\xff\xd8fake-jpeg'),state['sequence']
         async def handler(request):
             try:
                 return await stream_camera_frames(request,frame,lambda:state['stop'],fps=60,
-                                                  heartbeat=.05,send_timeout=.2,close_timeout=.2)
+                                                  heartbeat=heartbeat,send_timeout=.2,close_timeout=.2)
             finally:finished.set()
         app=web.Application();app.router.add_get('/ws/camera/test',handler)
         server=TestServer(app);await server.start_server()
         client=TestClient(server);await client.start_server()
         self.addAsyncCleanup(client.close)
         return client,state,finished
+
+    async def test_latest_reader_skips_backlog_and_resumes_after_decode(self):
+        client,state,finished=await self.client(heartbeat=5)
+        async with client.ws_connect('/ws/camera/test?delivery=latest') as ws:
+            self.assertEqual((await ws.receive(timeout=1)).data, b'\xff\xd8fake-jpeg')
+            state['payload']=b'old'
+            with self.assertRaises(asyncio.TimeoutError):
+                await ws.receive(timeout=.09)
+            state['payload']=b'newest'
+            await ws.send_str('next')
+            self.assertEqual((await ws.receive(timeout=1)).data, b'newest')
+        await asyncio.wait_for(finished.wait(),1)
+
+    async def test_slow_viewer_gets_smaller_preview_without_changing_original(self):
+        import cv2
+        import numpy as np
+        content=np.random.default_rng(42).integers(0,256,(480,640,3),dtype=np.uint8)
+        _,encoded=cv2.imencode('.jpg',content)
+        original=encoded.tobytes()
+        client,state,_=await self.client(heartbeat=5)
+        state['payload']=original
+        async with client.ws_connect('/ws/camera/test?delivery=latest') as ws:
+            self.assertEqual((await ws.receive(timeout=1)).data, original)
+            await asyncio.sleep(.27)
+            await ws.send_str('next')
+            compact=(await ws.receive(timeout=2)).data
+            self.assertLess(len(compact),len(original))
+            self.assertEqual(cv2.imdecode(np.frombuffer(compact,np.uint8),cv2.IMREAD_COLOR).shape[:2],(240,320))
+            self.assertEqual(state['payload'],original)
+
+    async def test_fixed_preview_size_includes_small_sources_and_slow_clients(self):
+        import cv2
+        import numpy as np
+        original = np.full((120, 240, 3), 255, dtype=np.uint8)
+        _, encoded = cv2.imencode('.jpg', original)
+        client, state, _ = await self.client(heartbeat=10)
+        state['payload'] = encoded.tobytes()
+        self.assertLess(len(state['payload']), 12000)
+        for width, height in ((160,120), (320,240), (480,360), (640,480)):
+            url = f'/ws/camera/test?delivery=latest&resolution={width}x{height}'
+            async with client.ws_connect(url) as ws:
+                for i in range(2):
+                    data = (await ws.receive(timeout=2)).data
+                    preview = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+                    self.assertEqual(preview.shape[:2], (height, width))
+                    self.assertLess(preview[0].max(), 10)
+                    self.assertGreater(preview[height//2].min(), 245)
+                    if i == 0:
+                        await asyncio.sleep(.27)
+                        await ws.send_str('next')
+        self.assertEqual(state['payload'], encoded.tobytes())
+
+    async def test_invalid_preview_size_returns_400_before_upgrade(self):
+        client,_,_=await self.client()
+        async with client.get('/ws/camera/test?resolution=100000x100000') as resp:
+            self.assertEqual(resp.status,400)
 
     async def test_stream_survives_multiple_heartbeat_periods_without_jpeg_deflate(self):
         client,state,finished=await self.client()

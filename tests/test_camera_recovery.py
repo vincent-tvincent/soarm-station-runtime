@@ -219,3 +219,19 @@ def test_worker_death_terminates_its_capture_owner(tmp_path):
         if parent.is_alive():parent.kill();parent.join(2)
         if child_pid and not child_exited():os.kill(child_pid,signal.SIGKILL)
         reader.close();parent.close()
+
+
+def test_reassign_retires_capture_and_returns_fresh_sequence(tmp_path):
+    cam = camera(tmp_path)
+    cam.start()
+    try:
+        wait_for(lambda: cam.snapshot()['ready'])
+        old = cam.snapshot()
+        cam.set_device('/synthetic/replacement')
+        assert not cam.snapshot()['path']
+        wait_for(lambda: cam.snapshot()['ready'] and cam.snapshot()['capture_pid'] != old['capture_pid'])
+        assert cam.snapshot()['sequence'] > old['sequence']
+        with pytest.raises(ProcessLookupError):
+            os.kill(old['capture_pid'], 0)
+    finally:
+        cam.close()

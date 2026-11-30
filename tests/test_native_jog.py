@@ -104,9 +104,133 @@ def test_gamepad_contact_holds_jaw_through_release_while_body_keeps_jogging(setu
     run(0,None,12)  # Browser has now entered its existing X/Square lock state.
     assert arm.commanded_gripper==held and arm.commanded_q!=joint_reference
     assert arm.permission and arm.op['operation_id']==op_id
-    run(9,90.,12)  # Explicit unlock and the next trigger pickup.
-    assert arm.commanded_gripper>held+5 and not arm.feedback().get('frozen_grasp_attempt')
+    # A close command already in flight from the locked pickup cannot tighten
+    # after the new pickup has been admitted. Keep its window live to exercise
+    # replay rejection independently of expiry.
+    old_close = jog_body(.2, 0.)
+    old_close['jog']['grasp_attempt'] = 8
+    delayed = frame(arm, old_close, identifier='late-close')
+    arm.input(delayed)  # Original delivery while attempt 8 still owns its hold.
+    tick(arm, clock)
+    assert arm.commanded_gripper == held
+    run(9, held, 5)
+    assert arm.commanded_gripper == held and arm.op['grasp'].number == 9
+    assert not arm.feedback().get('frozen_grasp_attempt')
+    run(9, 90., 5)
+    opening = arm.commanded_gripper
+    assert opening > held and arm.windows[delayed['window_id']] > clock()
+    with pytest.raises(ValueError, match='Non-increasing sequence'):
+        arm.input(delayed)
+    tick(arm, clock)
+    assert arm.commanded_gripper >= opening and arm.op['grasp'].number == 9
+    assert arm.permission and arm.op['operation_id'] == op_id
     # Other producers using an absolute jaw goal do not opt into auto-lock.
     reads.clear()
     run(0,0.,65)
     assert not arm.feedback().get('frozen_grasp_attempt') and reads==[]
+
+
+def test_gamepad_jog_continues_dispatching_with_sustained_wrist_flex_stall(setup):
+    from soarm_station.motor_issues import project_motor_issues
+
+    arm, clock = setup
+    arm.config['urdf'] = str(ROOT/'models/so101/so101.urdf')
+    arm.q.update(shoulder_lift=-.87, elbow_flex=1.13)
+    arm.backend.q = dict(arm.q)
+    arm.prepare_jog()
+    begin(arm, persistent_target=True)
+    operation_id = arm.op['operation_id']
+
+    def read_and_tick():
+        arm.backend.q['wrist_flex'] = 0.0  # Simulated stuck encoder; the other axes follow.
+        tick(arm, clock)
+        arm.sample_ns = int(clock()*1e9)
+        arm.sample_sequence += 1
+
+    target = {**arm.q, 'wrist_flex':.04}
+    arm.input(frame(arm, {'positions':target, 'gripper':50.}))
+    for _ in range(4):
+        read_and_tick()
+    for i in range(610):
+        if i % 5 == 0:  # 20 Hz gamepad packets and a 100 Hz simulated motor loop.
+            arm.input(frame(arm, jog_body(), identifier=f'neutral-{i}'))
+        read_and_tick()
+
+    wrist = project_motor_issues(arm.snapshot(), arm_config=arm.config)['by_name']['wrist_flex']
+    assert wrist['code'] == 'TRACKING_NOT_PROGRESSING' and wrist['active']
+    assert wrist['tracking_error'] == pytest.approx(.04)
+    assert arm.snapshot()['stats']['no_progress_s']['wrist_flex'] >= 6
+    initial_roll = arm.q['wrist_roll']
+    writes = arm.backend.writes
+    body = jog_body()
+    body['jog']['roll'] = .2
+    for i in range(20):
+        if i % 5 == 0:
+            arm.input(frame(arm, body, identifier=f'roll-{i}'))
+        read_and_tick()
+
+    assert arm.backend.writes - writes == 20
+    assert abs(arm.q['wrist_roll'] - initial_roll) > .01
+    assert project_motor_issues(arm.snapshot(), arm_config=arm.config)['by_name']['wrist_flex']['active']
+    assert arm.q['wrist_flex'] == 0.0 and arm.last_applied == 'roll-15'
+    assert arm.permission and arm.phase == 'ACTIVE' and arm.op['operation_id'] == operation_id
+    assert not arm.hold_pending and not arm.stats['dispatch_paused'] and not arm.rejected_frames
+
+
+@pytest.mark.parametrize('closed_encoder_ticks', [26, 37])
+def test_empty_jaw_auto_locks_inside_closed_tolerance_and_fresh_pickup_can_open(setup, closed_encoder_ticks):
+    arm, clock = setup
+    arm.config['urdf'] = str(ROOT/'models/so101/so101.urdf')
+    arm.q.update(shoulder_lift=-.87, elbow_flex=1.13)
+    arm.backend.q = dict(arm.q)
+    arm.prepare_jog()
+    begin(arm, persistent_target=True)
+    operation = arm.op['operation_id']
+    # Use the Pi calibration span, but simulate both stop offsets. These two
+    # empty jaws settle at 1.78% and 2.54% with no overload indication.
+    span = 1458
+    send = arm.backend.send
+    def follow_to_stop(joints, goal):
+        ticks = max(closed_encoder_ticks, round(goal * span / 100))
+        send(joints, 100 * ticks / span)
+    arm.backend.send = follow_to_stop
+    arm.backend.gripper_overload = lambda: False
+
+    def jog(attempt, jaw, index):
+        if index % 5 == 0:  # Fresh gamepad input at 20 Hz, motor ticks at 100 Hz.
+            body = jog_body(.2, jaw)
+            if attempt:
+                body['jog']['grasp_attempt'] = attempt
+            arm.input(frame(arm, body, identifier=f'jog-{arm.last_sequence+1}'))
+        tick(arm, clock)
+
+    assert arm.gripper == 50.
+    for i in range(160):
+        jog(1, 0., i)
+        fb = arm.feedback()
+        if fb.get('frozen_grasp_attempt'):
+            break
+    assert fb.get('frozen_grasp_attempt') == 1
+    assert fb['grasp_freeze_reason'] == 'FULLY_CLOSED'
+    assert arm.gripper == pytest.approx(100 * closed_encoder_ticks / span)
+    held = fb['jog_gripper_percent']
+    reference = dict(arm.commanded_q)
+    for i in range(20):
+        # Trigger release can arrive before frozen feedback reaches the browser.
+        jog(1, 100., i)
+        assert arm.commanded_gripper == held
+    for i in range(15):
+        jog(0, None, i)
+    assert arm.feedback()['frozen_grasp_attempt'] == 1
+    assert arm.commanded_gripper == held and arm.commanded_q != reference
+
+    # A fresh full squeeze at the existing closed endpoint is a pickup, not
+    # another closing stroke. The subsequent release must be able to open.
+    for i in range(40):
+        jog(2, 0., i)
+        assert not arm.feedback().get('frozen_grasp_attempt')
+    for i in range(30):
+        jog(2, 100., i)
+    assert arm.gripper > held + 10
+    assert not arm.feedback().get('frozen_grasp_attempt')
+    assert arm.permission and arm.op['operation_id'] == operation and not arm.rejected_frames

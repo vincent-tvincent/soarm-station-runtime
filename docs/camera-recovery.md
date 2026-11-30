@@ -60,3 +60,49 @@ wrong decoded modes never encode/publish, setter failures remain visible, blocke
 open/read/release owners are reaped before recovery, metadata/files remain bounded,
 and another camera and mock arm keep running. Physical reconnect behavior is a
 separate deployment check; no physical device is opened by these tests.
+
+## Assign cameras to views
+
+On the Operations page, open **Map cameras** below the feeds. Each selector
+shows the current view, capture port and Linux video node. **Refresh devices**
+picks up reconnected USB cameras. A saved port can appear as **Missing**.
+Selecting an occupied source swaps the two draft assignments.
+
+Choose **Apply temporarily** to switch capture sources for all Station clients
+and ROS subscribers. Check the images under the role labels. **Save to
+profile…** asks for confirmation before replacing the device fields in the
+Pi profile. **Use saved mapping** loads the saved assignments into the editor.
+Choose **Apply temporarily** to return to them immediately. Restarting the
+native runtime also loads the saved assignments.
+
+## Browser delivery on a slow link
+
+On Operations, **Preview resolution** sets the delivered dimensions for every
+camera in that browser. It offers 160×120, 320×240 (default), 480×360 and
+640×480. Each browser saves its own selection. The Pi scales a copy of each
+frame before sending it and adds black bars if the aspect ratio differs.
+ROS, recordings and policy consumers keep the configured native dimensions.
+
+The dashboard uses `?delivery=latest&resolution=320x240` (or the selected
+size) on each camera WebSocket. It requests a
+new frame after decoding the previous one. The server samples the latest JPEG
+at that point, so skipped capture frames do not build up in the viewer's queue.
+For clients requesting latest delivery without a fixed resolution, a decode
+acknowledgment taking more than 250 ms switches that viewer to a
+half-resolution JPEG preview for frames above 12 KB. Eight consecutive replies
+under 120 ms restore full detail. Capture, camera mapping and recording continue
+at their configured settings. Other WebSocket clients can retain the original
+continuous JPEG stream by omitting the query parameter.
+
+## Browser preview connection recovery
+
+Chrome can report "WebSocket is closed before the connection is established"
+when a handshake takes longer than the browser's preview watchdog. Healthy
+capture and ROS readiness only establish that JPEGs reached the Pi dashboard.
+They do not establish delivery to an individual browser.
+
+If a preview cannot establish a working stream, the dashboard can request the
+latest JPEG over authenticated HTTPS. A recovering feed keeps its selected
+resolution, displays **HTTPS** while using that path, and skips duplicate
+capture timestamps. Hover over a reconnecting caption to see the last error.
+Camera subscriptions stop when the tab or the Operations view is hidden.

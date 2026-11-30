@@ -129,9 +129,9 @@ export class ManualPanel {
     });
     window.addEventListener("blur", () => this.clearKeys());
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden) {this.clearKeys();this.pauseBrowserLeader('Following paused because the page is hidden.');}
+      if (document.hidden) {this.clearKeys();this.pauseBrowserLeader('Following paused because the page is hidden.', 'tab_hidden');}
     });
-    window.addEventListener('pagehide',()=>this.pauseBrowserLeader('Following stopped when the page closed.'));
+    window.addEventListener('pagehide',()=>this.pauseBrowserLeader('Following stopped when the page closed.', 'page_exit'));
     document.addEventListener("focusin", (e) => {
       if (e.target.matches('input,select,textarea,[contenteditable="true"]'))
         this.clearKeys();
@@ -177,15 +177,15 @@ export class ManualPanel {
     );
   }
   isBrowserLeader(){return this.mode==='leader' && this.leaderSource==='browser';}
-  pauseBrowserLeader(reason) {
+  pauseBrowserLeader(reason, cause) {
     if(!this.browserLeader || !(this.browserLeader.session || this.browserLeader.pairing || this.browserLeader.preparing))return;
-    this.cancelIntent();void this.safe(()=>this.browserLeader.stop(reason));
+    this.cancelIntent();void this.safe(()=>this.browserLeader.stop(reason, {cause}));
   }
   setVisible(value, poseVisible = value) {
     this.visible = value;
     this.poseVisible = poseVisible;
     this.gamepad?.setActive(value && this.mode === "gamepad");
-    if (!value) {this.clearKeys();this.pauseBrowserLeader('Following paused because Control is not visible.');}
+    if (!value) {this.clearKeys();this.pauseBrowserLeader('Following paused because Control is not visible.', 'control_hidden');}
     if (poseVisible) {
       this.refreshPose();
       if(this.mode==='leader')this.safe(()=>this.isBrowserLeader()?this.browserLeader.refreshProfiles():this.refreshHosts());

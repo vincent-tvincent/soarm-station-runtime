@@ -14,17 +14,19 @@ pytestmark=pytest.mark.skipif(not ROS_AVAILABLE,reason='Sourced ROS environment 
 
 @pytest.mark.parametrize('operation_id',[None,'owned-operation'])
 def test_scoped_hold_routes_exact_identity_to_native_owned_hold(operation_id):
-    calls=[]
+    calls=[];journal=[]
     async def scoped(*args):calls.append(args);return {'success':False,'message':'Owner changed'}
     def global_hold(*args):raise AssertionError('Scoped cleanup must never use global Hold')
-    owner=types.SimpleNamespace(leader_registry=types.SimpleNamespace(hold_callback=scoped),
+    owner=types.SimpleNamespace(get_logger=lambda:types.SimpleNamespace(info=journal.append), leader_registry=types.SimpleNamespace(hold_callback=scoped),
         hold_client=types.SimpleNamespace(call_async=global_hold))
     class Request:
         async def json(self):return {'arm_id':'arm1','controller_session':'session',
-            'operator_session_id':'operator','operation_id':operation_id}
+            'operator_session_id':'operator','operation_id':operation_id,'client_stop_reason':'control_hidden'}
     response=asyncio.run(DashboardNode.hold(owner,Request()))
     assert json.loads(response.text)=={'success':False,'message':'Owner changed'}
     assert calls==[('arm1','session','operator',operation_id)]
+    assert json.loads(journal[0].removeprefix('Control hold ')) == {
+        'arm':'arm1', 'operation':operation_id, 'browser_reason':'control_hidden', 'hold_acknowledged':False}
 
 
 @pytest.mark.parametrize('scope',[
@@ -91,7 +93,12 @@ def test_authenticated_metadata_and_public_allowlisted_assets(tmp_path,monkeypat
             async with client.get('/api/status',headers=headers) as response:
                 data=await response.json();assert data['motor_status']['arm1']['motors'][0]['position'] is None
             for path in ('/api/graph','/api/v1/ros/graph'):
-                async with client.get(path,headers=headers) as response:assert (await response.json())['schema_version']==1
+                async with client.get(path,headers={**headers,'Accept-Encoding':'gzip'}) as response:
+                    assert response.headers['Content-Encoding']=='gzip'
+                    assert (await response.json())['schema_version']==1
+                async with client.get(path,headers={**headers,'Accept-Encoding':'identity'}) as response:
+                    assert 'Content-Encoding' not in response.headers
+                    assert (await response.json())['schema_version']==1
             async with client.ws_connect('/ws/camera/forward',protocols=['soarm_station',token]) as ws:
                 assert ws.protocol=='soarm_station'
                 assert (await ws.receive(timeout=2)).data.startswith(b'\xff\xd8')
@@ -224,15 +231,15 @@ def test_leader_start_reads_native_permission_off_http_thread_before_ros_cache_u
     assert owner.states['arm1']['permission'] is False
 
 
-@pytest.mark.parametrize('semantics,persistent,cancel_failure,browser_leader',[
-    (None,False,False,False),('live_sample',False,False,False),('persistent_target',True,False,False),
-    ('persistent_target',True,True,False),('live_sample',False,False,True)])
-def test_control_socket_selects_explicit_intent_and_cancels_only_its_action(semantics,persistent,cancel_failure,browser_leader,monkeypatch):
+@pytest.mark.parametrize('semantics,persistent,cancel_failure,browser_leader,abort',[
+    (None,False,False,False,False),('live_sample',False,False,False,False),('persistent_target',True,False,False,False),
+    ('persistent_target',True,True,False,False),('live_sample',False,False,True,False),('live_sample',False,False,True,True)])
+def test_control_socket_selects_explicit_intent_and_cancels_only_its_action(semantics,persistent,cancel_failure,browser_leader,abort,monkeypatch):
     from aiohttp import web
     from aiohttp.test_utils import TestClient,TestServer
     from soarm_station_interfaces.msg import OperationFeedback
     import soarm_station_system.dashboard_node as module
-    submitted=[];canceled=[];lifetime=[]
+    submitted=[];canceled=[];lifetime=[];journal=[]
     class NativeClient:
         def __init__(self,path):assert path=='test-native-socket'
         def call(self,operation,**binding):
@@ -245,7 +252,7 @@ def test_control_socket_selects_explicit_intent_and_cancels_only_its_action(sema
         def close(self):lifetime.append('closed')
     monkeypatch.setattr(module,'Client',NativeClient)
     owner=types.SimpleNamespace(states={'arm1':{}},joints={},goals={},stopping=False,
-        config={'socket':'test-native-socket'},command=types.SimpleNamespace(publish=lambda message:lifetime.append('command')))
+        get_logger=lambda:types.SimpleNamespace(info=journal.append), config={'socket':'test-native-socket'},command=types.SimpleNamespace(publish=lambda message:lifetime.append('command')))
     def cancel():
         canceled.append('owned-action')
         if cancel_failure:raise RuntimeError('ROS cancellation unavailable')
@@ -282,11 +289,26 @@ def test_control_socket_selects_explicit_intent_and_cancels_only_its_action(sema
                     await asyncio.sleep(.005)
                 assert 'command' in lifetime
                 if persistent or browser_leader:assert lifetime.index('bound')<lifetime.index('command')
-            for _ in range(20):
-                if canceled:break
+                close_label = b'tab_hidden' if browser_leader else b'untrusted-client-text'
+                if abort:
+                    ws._response.connection.transport.abort()
+                else:
+                    await ws.close(code=1000, message=close_label)
+            for _ in range(60):
+                if journal:break
                 await asyncio.sleep(.005)
             assert canceled==['owned-action']
             assert ('closed' in lifetime)==(persistent or browser_leader)
+            assert len(journal)==1
+            record=json.loads(journal[0].removeprefix('Control stream closed '))
+            if abort:
+                assert record['cause'] in {'socket_eof','socket_error','transport_error','handler_cancelled'}
+                assert record['peer_close_code'] is None and record['browser_reason'] is None
+            else:
+                assert record['cause']=='peer_close' and record['peer_close_code']==1000
+                assert record['browser_reason']==('tab_hidden' if browser_leader else None)
+            assert record['operation']=='owned-action' and record['last_forwarded_sequence']==1
+            assert 'untrusted-client-text' not in journal[0]
     asyncio.run(exercise())
 
 

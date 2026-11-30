@@ -7,6 +7,7 @@ import {
   moveStep,
   getJson,
 } from "./payload-model.js";
+import { mountCameraMapping } from "./camera-mapping.js";
 import { StationClient } from "./transport.js";
 import { GraphExplorer } from "./graph.js";
 import { ManualPanel } from "./manual-panel.js";
@@ -153,7 +154,32 @@ const client = new StationClient({
   onOperation: operationChanged,
   onError: showError,
 });
-window.addEventListener("pagehide", () => client.disconnect());
+const previewResolution = $("camera-preview-resolution");
+const previewResolutionKey = "soarm-camera-preview-resolution";
+try {
+  const saved = localStorage.getItem(previewResolutionKey);
+  if (Array.from(previewResolution.options).some(option => option.value === saved))
+    previewResolution.value = saved;
+} catch { /* Storage may be unavailable in a private browser. */ }
+previewResolution.onchange = () => {
+  try { localStorage.setItem(previewResolutionKey, previewResolution.value); } catch {}
+  syncCameraStreams();
+};
+function clearCameraFrame(view) {
+  view.fig.classList.remove("has-frame", "stale");
+  view.img.removeAttribute("src");
+  view.lastFrameAt = view.lastAt = view.frames = 0;
+  view.fps = null;
+  view.status.textContent = "Waiting for frames";
+  view.status.removeAttribute("title");
+}
+const cameraMapping = mountCameraMapping(client, (roles) => {
+  for (const role of roles) {
+    const view = cameraFrames.get(role);
+    if (view) clearCameraFrame(view);
+  }
+});
+window.addEventListener("pagehide", () => client.disconnect("page_exit"));
 function notice(message, error = false) {
   text("notice", message);
   $("notice").hidden = false;
@@ -188,6 +214,7 @@ function connection(info) {
   // The graph endpoint checks its own freshness; explicit disconnect still pauses it.
   graph?.setConnected(connected || phase === "degraded");
   policies?.setConnected(connected);
+  cameraMapping.setConnected(connected);
   $("disconnect").hidden = false;
   $("disconnect").disabled = phase === "connecting";
   $("disconnect").textContent = connected ? "Disconnect" : "Reconnect";
@@ -315,6 +342,7 @@ async function setPage(value, { fromHash = false, initial = false } = {}) {
   policies?.setVisible(page === "policies");
   if (page === "graph" && connected) graph.refresh();
   currentPage = page;
+  syncCameraStreams();
   if (!fromHash && location.hash !== "#" + page) history.pushState(null, "", "#" + page);
   return true;
   } finally { changingPage = false; }
@@ -573,7 +601,10 @@ function renderMotors() {
                 ? "Off"
                 : "—";
           const issue=presentations.get(name);
-          return `<tr tabindex="0" data-motor="${esc(name)}" class="${name === selectedMotor ? "selected" : ""}"><td><span class="motor-name" title="${esc(name)}"><span class="motor-id">${esc(m.id ?? m.motor_id ?? "—")}</span>${esc(name)}</span><span class="motor-issue${issue.active?' is-active':''}" data-issue-state="${esc(issue.state)}" title="${esc(issue.detail)}">${esc(issue.label)}</span></td><td>${number(value, unit === "rad" ? 3 : 1)}${unit === "rad" ? "" : unit === "percent" ? "%" : ""}</td><td>${label}</td><td>${number(m.temperature_c, 0)}</td><td>${number(m.voltage_v)}</td>${hasCurrent ? `<td>${number(m.current_a, 3)}</td>` : ""}</tr>`;
+          const badges=(issue.reports || [issue]).map(report =>
+            `<span class="motor-issue${report.active?' is-active':''}" data-issue-state="${esc(report.state)}" data-severity="${esc(report.severity || 'none')}" title="${esc(report.detail)}">${esc(report.label)}</span>`
+          ).join('');
+          return `<tr tabindex="0" data-motor="${esc(name)}" class="${name === selectedMotor ? "selected" : ""}"><td><span class="motor-name" title="${esc(name)}"><span class="motor-id">${esc(m.id ?? m.motor_id ?? "—")}</span>${esc(name)}</span>${badges}</td><td>${number(value, unit === "rad" ? 3 : 1)}${unit === "rad" ? "" : unit === "percent" ? "%" : ""}</td><td>${label}</td><td>${number(m.temperature_c, 0)}</td><td>${number(m.voltage_v)}</td>${hasCurrent ? `<td>${number(m.current_a, 3)}</td>` : ""}</tr>`;
         })
         .join("")
     : '<tr><td colspan="5" class="muted">Select an arm to inspect its motors.</td></tr>';
@@ -1306,6 +1337,22 @@ function refreshCameraLabels() {
     item.fig.setAttribute("aria-label", `Make ${name} primary camera`);
   }
 }
+function syncCameraStreams() {
+  const visible = currentPage === "operations" && !document.hidden && client.connected;
+  for (const [id, view] of cameraFrames) {
+    if (view.stopStream && (!visible || view.resolution !== previewResolution.value)) {
+      view.stopStream();
+      view.stopStream = null;
+      clearCameraFrame(view);
+    }
+    if (visible && !view.stopStream) {
+      view.resolution = previewResolution.value;
+      view.stopStream = client.openCamera(id, view.onFrame, view.resolution);
+    }
+  }
+}
+document.addEventListener("visibilitychange", syncCameraStreams);
+
 function updateCameras(ids) {
   refreshCameraLabels();
   if (JSON.stringify(ids) === JSON.stringify(cameraIds)) return;
@@ -1428,7 +1475,7 @@ function updateCameras(ids) {
     };
     fig.onpointerup = finishDrag;
     fig.onpointercancel = finishDrag;
-    client.openCamera(id, (frame) => {
+    item.onFrame = (frame) => {
       const item = cameraFrames.get(id);
       if (!item) return;
       if (frame.url) {
@@ -1450,20 +1497,23 @@ function updateCameras(ids) {
           (item.img.naturalWidth
             ? " · " + item.img.naturalWidth + " × " + item.img.naturalHeight
             : "");
+        if (frame.transport === "HTTPS") item.status.textContent += " · HTTPS";
         item.status.title = item.status.textContent;
       } else if (frame.state) {
         item.connectionState = frame.state;
         item.status.textContent =
           frame.state === "reconnecting"
-            ? "Reconnecting…"
+            ? (frame.transport === "HTTPS" ? "Recovering via HTTPS…" : "Reconnecting…")
             : frame.state === "waiting"
               ? "Waiting for frames"
               : frame.state === "decode_error"
                 ? "Frame unavailable"
                 : frame.state;
+        item.status.title = frame.reason || item.status.textContent;
       }
-    });
+    };
   }
+  syncCameraStreams();
   arrangeCameras();
 }
 function placeCamera(id, rect) {
