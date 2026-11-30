@@ -60,3 +60,17 @@ wrong decoded modes never encode/publish, setter failures remain visible, blocke
 open/read/release owners are reaped before recovery, metadata/files remain bounded,
 and another camera and mock arm keep running. Physical reconnect behavior is a
 separate deployment check; no physical device is opened by these tests.
+
+## Assign cameras to views
+
+On the Operations page, open **Map cameras** below the feeds. Each selector
+shows the current view, capture port and Linux video node. **Refresh devices**
+picks up reconnected USB cameras. A saved port can appear as **Missing**.
+Selecting an occupied source swaps the two draft assignments.
+
+Choose **Apply temporarily** to switch capture sources for all Station clients
+and ROS subscribers. Check the images under the role labels. **Save to
+profile…** asks for confirmation before replacing the device fields in the
+Pi profile. **Use saved mapping** loads the saved assignments into the editor.
+Choose **Apply temporarily** to return to them immediately. Restarting the
+native runtime also loads the saved assignments.

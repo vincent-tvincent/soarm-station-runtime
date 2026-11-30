@@ -9,6 +9,7 @@ from dataclasses import dataclass,field
 from .config import load
 from .control import ArmController,uid
 from .camera import Camera
+from .camera_mapping import CameraMapping
 from .ipc import receive,send
 from .hardware import DeviceLock
 from .policy_runtime import PolicyRuntime
@@ -76,6 +77,7 @@ class Runtime:
         self.manual_models = {a['id']:ManualControl(a) for a in c['arms']}
         self.manual_locks = {arm_id:threading.Lock() for arm_id in self.manual_models}
         self.policy_runtime=PolicyRuntime(self)
+        self.camera_mapping=CameraMapping(self)
         self.recovery_stop=threading.Event()
         self.recovery=threading.Thread(target=self.recover,daemon=True)
     def start(self):
@@ -118,6 +120,7 @@ class Runtime:
             return ControlOwnerBinding(arm,arm.session,arm.principal,op['operation_id'])
     def call(self,r):
         op=r['op']
+        if op=='camera_mapping':return self.camera_mapping.request(r.get('change'))
         if op=='policy_capabilities':return {'runtime_boot_id':self.boot,'local_prepare':True,'remote_inspect':True}
         if op=='policy_runtime':return self.policy_runtime.snapshot()
         if op=='policy_job':return self.policy_runtime.job(r['job_id'])

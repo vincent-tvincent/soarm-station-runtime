@@ -83,8 +83,22 @@
             </div>
             <div class="camera-footnote">
               <span id="camera-count">No camera feeds</span
-              ><span>Fit · original aspect ratio</span>
+              ><button id="camera-map-toggle" type="button" class="text-button" aria-expanded="false" aria-controls="camera-map-panel">Map cameras</button>
             </div>
+            <section id="camera-map-panel" class="camera-map-panel" hidden aria-labelledby="camera-map-heading">
+              <div class="section-heading">
+                <h3 id="camera-map-heading">Camera mapping</h3>
+                <button id="camera-map-refresh" type="button">Refresh devices</button>
+              </div>
+              <p>Choose a Pi capture source for each view. Apply to check the live feeds before saving.</p>
+              <div id="camera-map-roles"></div>
+              <div class="camera-map-actions">
+                <button id="camera-map-apply" class="primary" type="button" disabled>Apply temporarily</button>
+                <button id="camera-map-revert" type="button" disabled>Use saved mapping</button>
+                <button id="camera-map-save" type="button" disabled>Save to profile…</button>
+              </div>
+              <p id="camera-map-status" role="status" aria-live="polite"></p>
+            </section>
           </section>
           <aside class="operation-panel">
             <div class="section-heading">

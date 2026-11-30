@@ -156,6 +156,7 @@ class Camera:
     def __init__(self,config,directory,lock_dir,*,_capture_target=_capture):
         self.config=config;self.directory=Path(directory)/config['id'];self.directory.mkdir(parents=True,exist_ok=True)
         self.lock_dir=lock_dir;self.latest={};self.error='';self.sequence=0
+        self.device_changed=threading.Event()
         self.stop=threading.Event();self.lock=threading.RLock();self.process=None;self.restart_count=0
         self.context=multiprocessing.get_context('spawn');self.capture_target=_capture_target
         self.startup_timeout=self._seconds('startup_timeout_s',10.)
@@ -165,6 +166,18 @@ class Camera:
         self.state={'id':config['id'],'state':'STOPPED','ready':False,'requested_mode':requested_mode(config),
             'negotiated_mode':{},'actual_mode':{},'setter_results':{},'warnings':[]}
         self.thread=threading.Thread(target=self.run,daemon=True,name='camera-supervisor-'+config['id'])
+    def set_device(self,device):
+        with self.lock:
+            if self.config.get('device') == device:
+                return
+            self.config = {**self.config, 'device': device}
+            self.latest = {}
+            self.state = {'id':self.config['id'], 'state':'STARTING', 'ready':False,
+                          'requested_mode':requested_mode(self.config)}
+            self.error = ''
+            self.device_changed.set()
+            self.device_changed = threading.Event()
+
     def _seconds(self,key,default):
         value=self.config.get(key,default)
         if isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or not .05<=value<=300:
@@ -184,8 +197,11 @@ class Camera:
     def _supervise(self):
         failures=0
         while not self.stop.is_set():
+            with self.lock:
+                config = self.config
+                changed = self.device_changed
             slot=LatestMetadata(self.context);child_stop=CaptureStop(self.context)
-            process=self.context.Process(target=self.capture_target,args=(self.config,str(self.directory),self.lock_dir,
+            process=self.context.Process(target=self.capture_target,args=(config,str(self.directory),self.lock_dir,
                 self.sequence,child_stop,slot,os.getpid()),daemon=True,name='camera-'+self.config['id'])
             self.process=process
             self._update(state='STARTING',ready=False,error='',capture_pid=None,negotiated_mode={},actual_mode={},
@@ -193,10 +209,11 @@ class Camera:
             started=time.monotonic();last_frame=started;seen_sequence=self.sequence;ready_since=None
             try:
                 process.start();self._update(capture_pid=process.pid)
-                while not self.stop.is_set():
+                while not self.stop.is_set() and not changed.is_set():
                     record=slot.read();current=time.monotonic()
                     if record:
                         with self.lock:
+                            if changed.is_set():break
                             self.state={**self.state,**record};self.error=record.get('error','')
                             if record.get('ready') and record.get('sequence',0)>seen_sequence:
                                 seen_sequence=record['sequence'];self.sequence=max(self.sequence,seen_sequence)
@@ -219,9 +236,12 @@ class Camera:
                     self.stop.wait(.1);exited=not process.is_alive()
                 if exited:process.close();self.process=None;self._update(capture_pid=None)
             if self.stop.is_set():break
+            if changed.is_set():
+                failures=0
+                continue
             failures=1 if ready_since is not None and time.monotonic()-ready_since>=2 else min(failures+1,16)
             delay=min(self.retry_max,self.retry_initial*2**(failures-1))
-            self.restart_count+=1;self._update(state='RECOVERING',ready=False,retry_delay_s=delay);self.stop.wait(delay)
+            self.restart_count+=1;self._update(state='RECOVERING',ready=False,retry_delay_s=delay);changed.wait(delay)
         self._update(state='STOPPED' if self.process is None else 'RECOVERY_BLOCKED',ready=False)
     def snapshot(self):
         with self.lock:
@@ -232,5 +252,7 @@ class Camera:
             if not ready:result['path']=''
             return result
     def close(self):
-        self.stop.set()
+        with self.lock:
+            self.stop.set()
+            self.device_changed.set()
         if self.thread.ident is not None:self.thread.join(timeout=2.)

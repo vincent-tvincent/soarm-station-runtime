@@ -7,6 +7,7 @@ import {
   moveStep,
   getJson,
 } from "./payload-model.js";
+import { mountCameraMapping } from "./camera-mapping.js";
 import { StationClient } from "./transport.js";
 import { GraphExplorer } from "./graph.js";
 import { ManualPanel } from "./manual-panel.js";
@@ -153,6 +154,17 @@ const client = new StationClient({
   onOperation: operationChanged,
   onError: showError,
 });
+const cameraMapping = mountCameraMapping(client, (roles) => {
+  for (const role of roles) {
+    const view = cameraFrames.get(role);
+    if (!view) continue;
+    view.fig.classList.remove("has-frame", "stale");
+    view.img.removeAttribute("src");
+    view.lastFrameAt = view.lastAt = view.frames = 0;
+    view.fps = null;
+    view.status.textContent = "Waiting for frames";
+  }
+});
 window.addEventListener("pagehide", () => client.disconnect());
 function notice(message, error = false) {
   text("notice", message);
@@ -188,6 +200,7 @@ function connection(info) {
   // The graph endpoint checks its own freshness; explicit disconnect still pauses it.
   graph?.setConnected(connected || phase === "degraded");
   policies?.setConnected(connected);
+  cameraMapping.setConnected(connected);
   $("disconnect").hidden = false;
   $("disconnect").disabled = phase === "connecting";
   $("disconnect").textContent = connected ? "Disconnect" : "Reconnect";

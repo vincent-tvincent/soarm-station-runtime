@@ -21,7 +21,7 @@ from aiohttp import web
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST, PORT = "127.0.0.1", 8767
-ASSETS = {"app.js", "graph.js", "transport.js", "styles.css", "camera-layout.js", "payload-model.js", "manual-panel.js", "browser-leader-panel.js", "leader-serial.js", "gamepad-panel.js", "gamepad-input.js", "fk-view.js",
+ASSETS = {"app.js", "graph.js", "transport.js", "styles.css", "camera-layout.js", "camera-mapping.js", "payload-model.js", "manual-panel.js", "browser-leader-panel.js", "leader-serial.js", "gamepad-panel.js", "gamepad-input.js", "fk-view.js",
           "policy-management.js", "policy-management.css", "policy-api.js", "policy-draft.js", "yaml-vendor.js", "LICENSE-yaml.txt"}
 
 
@@ -361,6 +361,9 @@ def build_app(preview):
             with profile_store.lock:profile_root.cleanup()
         await asyncio.to_thread(close)
     app.on_cleanup.append(close_profiles)
+    async def camera_mapping(_):
+        return preview.response({'active':{}, 'saved':{}, 'labels':{}, 'sources':[], 'revision':'preview'})
+    app.router.add_get('/api/camera-mapping', camera_mapping)
     async def input_hosts(_): return preview.response({'hosts':[]})
     app.router.add_get('/api/input-hosts',input_hosts)
     return app

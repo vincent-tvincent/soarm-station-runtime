@@ -30,11 +30,12 @@ from soarm_station.leader_gateway import LeaderHostRegistry,native_start_state
 from soarm_station.policy_manager import PolicyManager
 from soarm_station.policy_http import mount_policy_routes
 from soarm_station.ipc import Client
+from soarm_station.policy_common import PolicyError
 from soarm_station.readiness import project_readiness
 from soarm_station.http_operations import OperationRequests,RequestConflict
 from soarm_station.browser_leader_profiles import mount_browser_leader_routes
 
-ASSET_NAMES=frozenset(('app.js','graph.js','transport.js','styles.css','camera-layout.js','payload-model.js','manual-panel.js','browser-leader-panel.js','leader-serial.js','gamepad-panel.js','gamepad-input.js','fk-view.js','policy-management.js','policy-management.css','policy-draft.js','policy-api.js','yaml-vendor.js','LICENSE-yaml.txt'))
+ASSET_NAMES=frozenset(('app.js','graph.js','transport.js','styles.css','camera-layout.js','camera-mapping.js','payload-model.js','manual-panel.js','browser-leader-panel.js','leader-serial.js','gamepad-panel.js','gamepad-input.js','fk-view.js','policy-management.js','policy-management.css','policy-draft.js','policy-api.js','yaml-vendor.js','LICENSE-yaml.txt'))
 
 def asdict(m):return dict(message_to_ordereddict(m))
 def telemetry_view(config,upload):
@@ -92,7 +93,7 @@ class DashboardNode(BaseNode):
     def __init__(self):
         super().__init__('dashboard_node');self.states={};self.inference={};self.joints={};self.images={};self.events=[];self.upload={};self.workflows={};self.decisions=[];self.goals={};self.stopping=False
         self.motor_records={};self.motor_record_errors={};self.public_resources=resources(self.config)
-        self.component_diagnostics={};self.readiness_receipts={}
+        self.camera_cutoffs={};self.component_diagnostics={};self.readiness_receipts={}
         self.policy_manager=PolicyManager(self.config,resources=lambda:self.public_resources,bridge=Client(self.config['socket']))
         self.subscription_activity=SubscriptionActivity()
         rpc_provider=RpcTraceClient(rpc_trace_socket(self.config)) if self.config.get('rpc_trace',{}).get('enabled',True) else None
@@ -131,6 +132,7 @@ class DashboardNode(BaseNode):
         else:self.readiness_receipts.pop(key,None)
     def receive_image(self,name,message):
         stamp=message.header.stamp.sec*10**9+message.header.stamp.nanosec
+        if stamp < self.camera_cutoffs.get(name, 0):return
         self.images[name]=(bytes(message.data),stamp)
         # Readiness is about new source frames, not repeated cached publications.
         self.source_receipt('image:'+name,message.header.stamp)
@@ -167,6 +169,33 @@ class DashboardNode(BaseNode):
         app.router.add_post('/api/workflows',self.start_workflow);app.router.add_get('/api/cameras/{id}.jpg',self.image)
         app.router.add_get('/ws/control',self.control);app.router.add_get('/ws/camera/{id}',self.camera_stream)
         app.router.add_get('/assets/{file}',self.asset)
+        async def camera_mapping(request):
+            change = None
+            if request.method == 'POST':
+                change = await request.json()
+                if not isinstance(change, dict):
+                    raise ValueError('Camera mapping change must be an object.')
+            def query():
+                client = Client(self.config['socket'])
+                try:
+                    return client.call('camera_mapping', change=change)
+                finally:
+                    client.close()
+            try:
+                result = await asyncio.to_thread(query)
+            except PolicyError as exc:
+                return web.Response(text=exc.message, status=exc.status)
+            except (OSError, EOFError):
+                raise web.HTTPServiceUnavailable(text='Camera owner is unavailable.')
+            for role, cutoff in result.get('changed_at_ns', {}).items():
+                self.camera_cutoffs[role] = max(self.camera_cutoffs.get(role, 0), cutoff)
+                # Keep any first frame that already arrived from the replacement.
+                if self.images.get(role, (None, 0))[1] < cutoff:
+                    self.images.pop(role, None)
+                    self.readiness_receipts.pop('image:'+role, None)
+            return web.json_response(result, headers={'Cache-Control':'no-store'})
+        app.router.add_get('/api/camera-mapping', camera_mapping)
+        app.router.add_post('/api/camera-mapping', camera_mapping)
         app.router.add_get('/api/resources',self.api_resources)
         app.router.add_get('/api/graph',self.graph_status);app.router.add_get('/api/v1/ros/graph',self.graph_status)
         app.router.add_post('/api/graph/sample',self.graph_sample);app.router.add_post('/api/v1/ros/sample',self.graph_sample)
