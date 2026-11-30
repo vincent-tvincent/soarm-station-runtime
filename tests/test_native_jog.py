@@ -175,3 +175,62 @@ def test_gamepad_jog_continues_dispatching_with_sustained_wrist_flex_stall(setup
     assert arm.q['wrist_flex'] == 0.0 and arm.last_applied == 'roll-15'
     assert arm.permission and arm.phase == 'ACTIVE' and arm.op['operation_id'] == operation_id
     assert not arm.hold_pending and not arm.stats['dispatch_paused'] and not arm.rejected_frames
+
+
+@pytest.mark.parametrize('closed_encoder_ticks', [26, 37])
+def test_empty_jaw_auto_locks_inside_closed_tolerance_and_fresh_pickup_can_open(setup, closed_encoder_ticks):
+    arm, clock = setup
+    arm.config['urdf'] = str(ROOT/'models/so101/so101.urdf')
+    arm.q.update(shoulder_lift=-.87, elbow_flex=1.13)
+    arm.backend.q = dict(arm.q)
+    arm.prepare_jog()
+    begin(arm, persistent_target=True)
+    operation = arm.op['operation_id']
+    # Use the Pi calibration span, but simulate both stop offsets. These two
+    # empty jaws settle at 1.78% and 2.54% with no overload indication.
+    span = 1458
+    send = arm.backend.send
+    def follow_to_stop(joints, goal):
+        ticks = max(closed_encoder_ticks, round(goal * span / 100))
+        send(joints, 100 * ticks / span)
+    arm.backend.send = follow_to_stop
+    arm.backend.gripper_overload = lambda: False
+
+    def jog(attempt, jaw, index):
+        if index % 5 == 0:  # Fresh gamepad input at 20 Hz, motor ticks at 100 Hz.
+            body = jog_body(.2, jaw)
+            if attempt:
+                body['jog']['grasp_attempt'] = attempt
+            arm.input(frame(arm, body, identifier=f'jog-{arm.last_sequence+1}'))
+        tick(arm, clock)
+
+    assert arm.gripper == 50.
+    for i in range(160):
+        jog(1, 0., i)
+        fb = arm.feedback()
+        if fb.get('frozen_grasp_attempt'):
+            break
+    assert fb.get('frozen_grasp_attempt') == 1
+    assert fb['grasp_freeze_reason'] == 'FULLY_CLOSED'
+    assert arm.gripper == pytest.approx(100 * closed_encoder_ticks / span)
+    held = fb['jog_gripper_percent']
+    reference = dict(arm.commanded_q)
+    for i in range(20):
+        # Trigger release can arrive before frozen feedback reaches the browser.
+        jog(1, 100., i)
+        assert arm.commanded_gripper == held
+    for i in range(15):
+        jog(0, None, i)
+    assert arm.feedback()['frozen_grasp_attempt'] == 1
+    assert arm.commanded_gripper == held and arm.commanded_q != reference
+
+    # A fresh full squeeze at the existing closed endpoint is a pickup, not
+    # another closing stroke. The subsequent release must be able to open.
+    for i in range(40):
+        jog(2, 0., i)
+        assert not arm.feedback().get('frozen_grasp_attempt')
+    for i in range(30):
+        jog(2, 100., i)
+    assert arm.gripper > held + 10
+    assert not arm.feedback().get('frozen_grasp_attempt')
+    assert arm.permission and arm.op['operation_id'] == operation and not arm.rejected_frames

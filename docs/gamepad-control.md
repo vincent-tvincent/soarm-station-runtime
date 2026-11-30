@@ -78,8 +78,16 @@ and carry the object with the sticks. To open again using the selected trigger:
 Only a fresh squeeze on the selected trigger takes over. **X / Square** still
 unlocks into pickup, and a manual X lock keeps its explicit unlock gesture.
 If you start with the jaw already closed, squeeze to pick up the trigger,
-then release it to open the jaw. Auto-lock becomes available on the next closing stroke. A full squeeze
-from an open position can lock at the closed endpoint. Each pickup can lock once.
+then release it to open the jaw. Auto-lock becomes available on the next
+closing stroke. Each pickup can lock once.
+
+With an empty jaw, squeeze the selected trigger fully and hold it until
+**Auto-locked** appears. The native owner checks that a closing stroke
+occurred and that it issued the full-close goal. A measured opening within 1%
+confirms the endpoint immediately. If the encoder settles between 1% and 3%,
+the Pi can also confirm closure after 300 ms without appreciable progress.
+The trigger can then return to zero while the gripper stays closed. **X /
+Square** keeps its existing lock/unlock action.
 
 The Pi reads the gripper servo's overload flag while a closing goal leads the
 measured jaw. An ordinary grasp can stop the jaw before overload protection
