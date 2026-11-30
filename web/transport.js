@@ -311,7 +311,7 @@ export class StationClient {
       throw error;
     }
   }
-  async disconnect() {
+  async disconnect(closeReason = "client_disconnect") {
     const token = this.#token;
     const active=this._active,grants=new Map(this._ownedGrants);
     if(active)grants.set(active.armId,{arm_id:active.armId,controller_session:active.session,
@@ -325,7 +325,7 @@ export class StationClient {
     this._stateEmitTimer = null;
     for (const entry of this._requests)
       if (entry.readOnly) entry.controller.abort();
-    this._stopLocalOperation("disconnected", "Connection closed");
+    this._stopLocalOperation("disconnected", "Connection closed", closeReason === "page_exit" ? closeReason : "client_disconnect");
     for (const id of [...this._cameras.keys()]) this.closeCamera(id);
     this._ownedArms.clear();
     this._ownedGrants.clear();
@@ -478,14 +478,16 @@ export class StationClient {
     }
     return result;
   }
-  async retireOperation(localId) {
+  async retireOperation(localId, cause) {
     const operation=this._active,token=this.#token;
     if(!localId || operation?.localId!==localId)return false;
-    this._stopLocalOperation('stopping','Retiring the canceled local operation');
+    const closeReason = ['tab_hidden','control_hidden','page_exit','browser_leader_stop'].includes(cause)
+      ? cause : 'operation_retired';
+    this._stopLocalOperation('stopping','Retiring the canceled local operation',closeReason);
     if(operation.transport==='http')return this._cancelHttpOperation(operation,token);
     return true;
   }
-  async hold(armId, scope = null) {
+  async hold(armId, scope = null, cause = 'operator_hold') {
     this._requireConnected();
     this._arm(armId);
     // Stop producing targets now, but keep the owned connection alive until
@@ -496,15 +498,18 @@ export class StationClient {
       candidate.operationId === scope.operation_id &&
       candidate.session === scope.controller_session &&
       candidate.principal === scope.operator_session_id)) ? candidate : null;
+    const closeReason = ['tab_hidden','control_hidden','page_exit','browser_leader_stop'].includes(cause)
+      ? cause : 'operator_hold';
     const ownedSocket = scope ? retiring?.ws : null;
     if (ownedSocket) retiring.ws = null;
     if (retiring)
-      this._stopLocalOperation("stopping", "Hold requested");
+      this._stopLocalOperation("stopping", "Hold requested", closeReason);
     let result;
     try {
-      result = await this._request("/api/hold", { arm_id: armId, ...(scope || {}) });
+      result = await this._request("/api/hold", { arm_id: armId, ...(scope || {}),
+        ...(scope && retiring ? {client_stop_reason:closeReason} : {}) });
     } finally {
-      ownedSocket?.close();
+      if(ownedSocket && ownedSocket.readyState < 2)ownedSocket.close(1000, closeReason);
     }
     if (!result.success)
       throw new StationError(
@@ -1328,7 +1333,7 @@ export class StationClient {
         ),
       );
     };
-    ws.onclose = () => {
+    ws.onclose = (event) => {
       opened.reject(
         new StationError(
           "Control socket closed before opening",
@@ -1338,7 +1343,7 @@ export class StationClient {
       if (this._active === op)
         this._stopLocalOperation(
           "stopped",
-          "Control socket closed; permission must be checked before a new operation",
+          `Control socket closed${event?.code ? ` (WebSocket ${event.code})` : ""}; permission must be checked before a new operation`,
         );
     };
     this._later(
@@ -1385,7 +1390,7 @@ export class StationClient {
         }
       } catch (error) {
         if (this._active === op && !op.ending && !op.leaderReads.signal.aborted)
-          this._failOperation(op, error instanceof Error ? error : new Error(String(error)));
+          this._failOperation(op, error instanceof Error ? error : new Error(String(error)), "leader_sample_error");
         return;
       }
     }
@@ -1505,10 +1510,10 @@ export class StationClient {
       detail: result?.reason || "",
     });
     op.finished.resolve(result);
-    this._clearOperation(op);
+    this._clearOperation(op, "operation_result");
     // Successful INLINE deliberately does not send hold or revoke its retained grant.
   }
-  _clearOperation(op) {
+  _clearOperation(op, closeReason = "client_retired") {
     if (this._active === op) this._active = null;
     op.leaderReads?.abort();
     for (const timer of op.timers) this.env.clearTimeout(timer);
@@ -1518,9 +1523,9 @@ export class StationClient {
       op.pending.reject(new StationError("Operation ended", "CANCELED"));
       op.pending = null;
     }
-    if (op.ws && op.ws.readyState < 2) op.ws.close();
+    if (op.ws && op.ws.readyState < 2) op.ws.close(1000, closeReason);
   }
-  _stopLocalOperation(state, detail) {
+  _stopLocalOperation(state, detail, closeReason = "client_retired") {
     const op = this._active;
     if (!op) return;
     if (state === "stopped" && op.transport === "websocket")
@@ -1528,9 +1533,9 @@ export class StationClient {
     op.state = "closed";
     this._operationEvent(op, "closed", { detail, terminalReason: state });
     op.finished.resolve(null);
-    this._clearOperation(op);
+    this._clearOperation(op, closeReason);
   }
-  _failOperation(op, error) {
+  _failOperation(op, error, closeReason = "client_error") {
     if (this._active !== op) return;
     op.state = "error";
     this._operationEvent(op, "error", { detail: error.message });
@@ -1541,7 +1546,7 @@ export class StationClient {
     }
     op.finished.reject(error);
     this._ownedArms.delete(op.armId);
-    this._clearOperation(op);
+    this._clearOperation(op, closeReason);
     // Closing a control WS already closes its exact native ownership binding.
     // HTTP failures retire only their request ID, never the whole arm.
     if(op.transport==='http')void this._cancelHttpOperation(op);
@@ -1567,7 +1572,7 @@ export class StationClient {
     return this.#token ? ["soarm_station", this.#token] : ["soarm_station"];
   }
 
-  openCamera(cameraId, onFrame = this.callbacks.onCamera) {
+  openCamera(cameraId, onFrame = this.callbacks.onCamera, resolution = "") {
     this._requireConnected();
     if (typeof cameraId !== "string" || !cameraId)
       throw new StationError("Camera ID required", "INVALID_INPUT");
@@ -1575,6 +1580,7 @@ export class StationClient {
     const camera = {
       id: cameraId,
       onFrame,
+      resolution,
       closed: false,
       busy: false,
       pending: null,
@@ -1610,8 +1616,10 @@ export class StationClient {
     const epoch = ++camera.epoch;
     let ws;
     try {
+      const query = new URLSearchParams({ delivery: "latest" });
+      if (camera.resolution) query.set("resolution", camera.resolution);
       ws = new this.env.WebSocket(
-        this._url(`/ws/camera/${encodeURIComponent(camera.id)}?delivery=latest`, true),
+        this._url(`/ws/camera/${encodeURIComponent(camera.id)}?${query}`, true),
         this._socketProtocols(),
       );
     } catch (error) {

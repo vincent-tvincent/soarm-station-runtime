@@ -154,18 +154,32 @@ const client = new StationClient({
   onOperation: operationChanged,
   onError: showError,
 });
+const previewResolution = $("camera-preview-resolution");
+const previewResolutionKey = "soarm-camera-preview-resolution";
+try {
+  const saved = localStorage.getItem(previewResolutionKey);
+  if (Array.from(previewResolution.options).some(option => option.value === saved))
+    previewResolution.value = saved;
+} catch { /* Storage may be unavailable in a private browser. */ }
+previewResolution.onchange = () => {
+  try { localStorage.setItem(previewResolutionKey, previewResolution.value); } catch {}
+  syncCameraStreams();
+};
+function clearCameraFrame(view) {
+  view.fig.classList.remove("has-frame", "stale");
+  view.img.removeAttribute("src");
+  view.lastFrameAt = view.lastAt = view.frames = 0;
+  view.fps = null;
+  view.status.textContent = "Waiting for frames";
+  view.status.removeAttribute("title");
+}
 const cameraMapping = mountCameraMapping(client, (roles) => {
   for (const role of roles) {
     const view = cameraFrames.get(role);
-    if (!view) continue;
-    view.fig.classList.remove("has-frame", "stale");
-    view.img.removeAttribute("src");
-    view.lastFrameAt = view.lastAt = view.frames = 0;
-    view.fps = null;
-    view.status.textContent = "Waiting for frames";
+    if (view) clearCameraFrame(view);
   }
 });
-window.addEventListener("pagehide", () => client.disconnect());
+window.addEventListener("pagehide", () => client.disconnect("page_exit"));
 function notice(message, error = false) {
   text("notice", message);
   $("notice").hidden = false;
@@ -1323,16 +1337,14 @@ function refreshCameraLabels() {
 function syncCameraStreams() {
   const visible = currentPage === "operations" && !document.hidden && client.connected;
   for (const [id, view] of cameraFrames) {
-    if (visible && !view.stopStream) {
-      view.stopStream = client.openCamera(id, view.onFrame);
-    } else if (!visible && view.stopStream) {
+    if (view.stopStream && (!visible || view.resolution !== previewResolution.value)) {
       view.stopStream();
       view.stopStream = null;
-      view.img.removeAttribute("src");
-      view.fig.classList.remove("has-frame", "stale");
-      view.lastFrameAt = view.lastAt = view.frames = 0;
-      view.fps = null;
-      view.status.textContent = "Waiting for frames";
+      clearCameraFrame(view);
+    }
+    if (visible && !view.stopStream) {
+      view.resolution = previewResolution.value;
+      view.stopStream = client.openCamera(id, view.onFrame, view.resolution);
     }
   }
 }

@@ -128,8 +128,10 @@ function fixture(options = {}) {
         data: value instanceof Blob ? value : JSON.stringify(value),
       });
     }
-    close() {
+    close(code, reason) {
       if (this.readyState === 3) return;
+      this.closeCode=code;
+      this.closeReason=reason;
       this.readyState = 3;
       this.onclose?.({});
     }
@@ -425,15 +427,16 @@ for (const accepted of [true,false]) test(`scoped handoff stops local targets be
   f.setRoute(call=>{
     if(call.path==='/api/hold'){
       arrived=true;assert.equal(ws.readyState,1,'EOF must not clear owner before conditional hold');
-      assert.equal(call.body.operation_id,'op-manual');return gate.promise;
+      assert.equal(call.body.operation_id,'op-manual');assert.equal(call.body.client_stop_reason,'control_hidden');return gate.promise;
     }
   });
-  const holding=f.client.hold('arm1',{controller_session:'session1',operator_session_id:f.client.operatorSessionId,operation_id:'op-manual'});
+  const holding=f.client.hold('arm1',{controller_session:'session1',operator_session_id:f.client.operatorSessionId,operation_id:'op-manual'},'control_hidden');
   await flush();assert(arrived);assert.equal(f.client.currentOperation,null);
   const sent=ws.sent.length;await f.clock.advance(100);assert.equal(ws.sent.length,sent);
   gate.resolve(f.response({success:accepted,message:'Owner changed'}));
   if(accepted)await holding;else await assert.rejects(holding,/Owner changed/);
   assert.equal(ws.readyState,3,'failed requests also close only the captured old socket');
+  assert.equal(ws.closeCode,1000);assert.equal(ws.closeReason,'control_hidden');
 });
 
 test('a late scoped Hold never closes a replacement local stream on the same arm',async()=>{
@@ -1335,6 +1338,34 @@ test("camera connection drops recover without restarting or holding manual contr
     f.calls.some((c) => c.path === "/api/hold" || c.path === "/api/permission"),
     false,
   );
+  await f.client.disconnect();
+});
+
+test("camera resolution changes replace three previews and retries retain the selection", async () => {
+  const f = fixture();
+  await f.client.connect();
+  const opening = f.client.startManual("arm1");
+  const control = f.sockets[0];
+  control.open();
+  await opening;
+  const operationId = f.client.currentOperation.operationId;
+  const roles = ["forward", "overview", "wrist"];
+  for (const role of roles) f.client.openCamera(role, undefined, "320x240");
+  const previous = f.sockets.slice(1);
+  for (const role of roles) f.client.openCamera(role, undefined, "640x480");
+  assert.ok(previous.every(ws => ws.readyState === 3));
+  const current = f.sockets.slice(4);
+  current.forEach((ws, i) => {
+    const url = new URL(ws.url);
+    assert.equal(url.pathname, "/ws/camera/" + roles[i]);
+    assert.equal(url.searchParams.get("resolution"), "640x480");
+    assert.equal(url.searchParams.get("delivery"), "latest");
+  });
+  current[2].close();
+  await f.clock.advance(500);
+  assert.equal(new URL(f.sockets.at(-1).url).searchParams.get("resolution"), "640x480");
+  assert.equal(f.client.currentOperation.operationId, operationId);
+  assert.equal(control.readyState, 1);
   await f.client.disconnect();
 });
 

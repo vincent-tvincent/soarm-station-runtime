@@ -4,6 +4,40 @@ import asyncio
 from aiohttp import web,WSMsgType
 
 
+PREVIEW_SIZES = {f'{width}x{height}': (width, height)
+                 for width, height in ((160, 120), (320, 240), (480, 360), (640, 480))}
+
+
+def requested_preview_size(query):
+    size = query.get('resolution')
+    if size is None:
+        return None
+    if size not in PREVIEW_SIZES:
+        raise web.HTTPBadRequest(text='Unsupported camera preview resolution')
+    return PREVIEW_SIZES[size]
+
+
+def fixed_preview(data, size):
+    """Keep the full field of view and return exactly the selected output size."""
+    import cv2
+    import numpy as np
+    frame = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if frame is None:
+        return None
+    height, width = frame.shape[:2]
+    out_width, out_height = size
+    if (width, height) == size:
+        return data
+    scale = min(out_width / width, out_height / height)
+    w, h = min(out_width, max(1, round(width * scale))), min(out_height, max(1, round(height * scale)))
+    resized = cv2.resize(frame, (w, h), interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR)
+    dx, dy = out_width - w, out_height - h
+    if dx or dy:
+        resized = cv2.copyMakeBorder(resized, dy//2, dy-dy//2, dx//2, dx-dx//2, cv2.BORDER_CONSTANT)
+    ok, encoded = cv2.imencode('.jpg', resized, [cv2.IMWRITE_JPEG_QUALITY, 65])
+    return encoded.tobytes() if ok else None
+
+
 def compact_preview(data):
     """Encode a smaller copy for this viewer. Native frames retain their original resolution."""
     if len(data) < 12000:
@@ -27,11 +61,13 @@ async def stream_camera_frames(request,get_frame,stopping,*,fps=30,heartbeat=10,
     """
     if fps<=0 or send_timeout<=0 or close_timeout<=0:
         raise ValueError('Positive camera stream timing values required')
+    query = getattr(request, 'query', {})
+    fixed_size = requested_preview_size(query)
     ws=web.WebSocketResponse(protocols=['soarm_station'],max_msg_size=1024,
                              heartbeat=heartbeat,compress=False)
     await ws.prepare(request)
 
-    paced = getattr(request, 'query', {}).get('delivery') == 'latest'
+    paced = query.get('delivery') == 'latest'
     ready_for_frame = True
     compact = False
     fast_replies = 0
@@ -62,9 +98,14 @@ async def stream_camera_frames(request,get_frame,stopping,*,fps=30,heartbeat=10,
             frame=get_frame() if ready_for_frame else None
             if frame and frame[1]!=last:
                 data = frame[0]
+                if fixed_size:
+                    data = await asyncio.to_thread(fixed_preview, data, fixed_size)
+                    if data is None:
+                        last = frame[1]
+                        continue
+                elif paced and compact:
+                    data = await asyncio.to_thread(compact_preview, data)
                 if paced:
-                    if compact:
-                        data = await asyncio.to_thread(compact_preview, data)
                     ready_for_frame = False
                     sent_at = clock()
                 await asyncio.wait_for(ws.send_bytes(data,compress=0),timeout=send_timeout)

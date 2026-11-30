@@ -37,6 +37,13 @@ from soarm_station.browser_leader_profiles import mount_browser_leader_routes
 
 ASSET_NAMES=frozenset(('app.js','graph.js','transport.js','styles.css','camera-layout.js','camera-mapping.js','payload-model.js','manual-panel.js','browser-leader-panel.js','leader-serial.js','gamepad-panel.js','gamepad-input.js','fk-view.js','policy-management.js','policy-management.css','policy-draft.js','policy-api.js','yaml-vendor.js','LICENSE-yaml.txt'))
 
+# Only these browser-reported labels may be written to the station journal.
+CONTROL_STOP_REASONS = frozenset({
+    'operator_hold', 'control_hidden', 'tab_hidden', 'page_exit', 'browser_leader_stop',
+    'client_disconnect', 'operation_retired', 'operation_result', 'client_retired',
+    'client_error', 'leader_sample_error',
+})
+
 def asdict(m):return dict(message_to_ordereddict(m))
 def telemetry_view(config,upload):
     """Describe local durable history without opening SQLite or exposing paths."""
@@ -306,7 +313,13 @@ class DashboardNode(BaseNode):
                 raise ValueError('operation_id must identify the owned operation or be null before admission')
             result=self.leader_registry.hold_callback(b['arm_id'],b['controller_session'],b['operator_session_id'],operation)
             if inspect.isawaitable(result):result=await result
-            return web.json_response(result if isinstance(result,dict) else {'success':bool(result)})
+            response = result if isinstance(result,dict) else {'success':bool(result)}
+            cause = b.get('client_stop_reason')
+            if isinstance(cause, str) and cause in CONTROL_STOP_REASONS:
+                self.get_logger().info('Control hold ' + json.dumps({
+                    'arm': b['arm_id'][:64], 'operation': operation, 'browser_reason': cause,
+                    'hold_acknowledged': bool(response.get('success'))}))
+            return web.json_response(response)
         return web.json_response(asdict(await resolved(self.hold_client.call_async(Hold.Request(arm_id=b['arm_id'])))))
     async def torque(self,r):
         body=await r.json()
@@ -386,6 +399,12 @@ class DashboardNode(BaseNode):
     async def control(self,r):
         ws=web.WebSocketResponse(protocols=['soarm_station'],max_msg_size=262144,heartbeat=10,receive_timeout=2);await ws.prepare(r)
         arm='';h=None;feedback={};principal=uuid.uuid4().hex;control_owner=None
+        started=time.monotonic()
+        cause='socket_ended'
+        peer_code=None
+        browser_reason=None
+        error_type=None
+        last_forwarded=None
         try:
             b=await ws.receive_json(timeout=5);arm=b['arm_id']
             if b['operation_type']!='DIRECT' or b['mode']!='STREAM':raise ValueError('Remote control uses DIRECT STREAM')
@@ -418,7 +437,6 @@ class DashboardNode(BaseNode):
                 try:m=await ws.receive(timeout=.005)
                 except asyncio.TimeoutError:continue
                 if m.type==web.WSMsgType.TEXT:
-                    import json
                     import math
                     d=None
                     try:
@@ -462,12 +480,35 @@ class DashboardNode(BaseNode):
                         await ws.send_json(rejection)
                         continue
                     self.command.publish(converted)
+                    last_forwarded=d['sequence']
                 elif m.type==web.WSMsgType.BINARY:
                     await ws.send_json({'type':'input_rejected','reason':'Control frames must be JSON text'})
-                elif m.type in (web.WSMsgType.CLOSE,web.WSMsgType.CLOSED,web.WSMsgType.ERROR):break
+                elif m.type == web.WSMsgType.CLOSE:
+                    cause='peer_close'
+                    peer_code=m.data
+                    browser_reason=m.extra if m.extra in CONTROL_STOP_REASONS else None
+                    break
+                elif m.type in (web.WSMsgType.CLOSED,web.WSMsgType.CLOSING,web.WSMsgType.ERROR):
+                    cause='socket_error' if m.type == web.WSMsgType.ERROR else 'socket_eof'
+                    if isinstance(m.data, Exception):error_type=type(m.data).__name__
+                    break
             if result.done() and not ws.closed:
+                cause='operation_result'
                 await ws.send_json({'type':'result','result':asdict(result.result().result)})
+            elif self.stopping and cause=='socket_ended':
+                cause='dashboard_shutdown'
+            if error_type is None and ws.exception() is not None:
+                error_type=type(ws.exception()).__name__
+                if cause=='socket_ended':cause='socket_error'
+        except ConnectionError as exc:
+            cause='transport_error'
+            error_type=type(exc).__name__
+        except asyncio.CancelledError:
+            cause='handler_cancelled'
+            raise
         except Exception as exc:
+            cause='handler_error'
+            error_type=type(exc).__name__
             if not ws.closed:await ws.send_json({'type':'error','reason':str(exc)[:512]})
         finally:
             try:
@@ -478,7 +519,16 @@ class DashboardNode(BaseNode):
                 finally:
                     # Both cleanup paths remain operation-scoped. Even an action
                     # cancellation error must close the native lifetime and WS.
-                    await ws.close()
+                    try:await ws.close()
+                    finally:
+                        if h is not None:
+                            self.get_logger().info('Control stream closed ' + json.dumps({
+                                'arm': arm, 'operation': feedback.get('operation_id'),
+                                'source': 'browser_leader' if browser_leader else semantics,
+                                'cause': cause, 'peer_close_code': peer_code, 'browser_reason': browser_reason,
+                                'error_type': error_type, 'duration_s': round(time.monotonic()-started, 2),
+                                'last_forwarded_sequence': last_forwarded,
+                                'last_reported_accepted_sequence': feedback.get('last_sequence')}))
         return ws
     def destroy_node(self):
         self.graph_observer.close()

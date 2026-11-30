@@ -203,7 +203,7 @@ export class BrowserLeaderPanel {
     this.closePromise=work.finally(()=>{if(this.closePromise===closing)this.closePromise=null;this.changed();});
     const closing=this.closePromise;return closing;
   }
-  async stop(message='Frozen. The USB port remains paired.',{retire=true}={}) {
+  async stop(message='Frozen. The USB port remains paired.',{retire=true,cause='browser_leader_stop'}={}) {
     const session=this.session;this.session=null;++this.version;this.lastSample=null;
     session?.abort.abort();
     let retirement=Promise.resolve();
@@ -214,9 +214,9 @@ export class BrowserLeaderPanel {
         try {
           if(operation?.localId===session.localId && operation.operationId && this.manual.client.connected!==false)
             await this.manual.client.hold(session.intent.arm,{controller_session:session.intent.session,
-              operator_session_id:session.intent.principal,operation_id:operation.operationId});
+              operator_session_id:session.intent.principal,operation_id:operation.operationId},cause);
         } finally {
-          try{await this.manual.client.retireOperation(session.localId);}
+          try{await this.manual.client.retireOperation(session.localId,cause);}
           finally{this.manual.expectedTermination--;}
         }
       })();

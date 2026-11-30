@@ -56,6 +56,33 @@ class CameraStreamTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(cv2.imdecode(np.frombuffer(compact,np.uint8),cv2.IMREAD_COLOR).shape[:2],(240,320))
             self.assertEqual(state['payload'],original)
 
+    async def test_fixed_preview_size_includes_small_sources_and_slow_clients(self):
+        import cv2
+        import numpy as np
+        original = np.full((120, 240, 3), 255, dtype=np.uint8)
+        _, encoded = cv2.imencode('.jpg', original)
+        client, state, _ = await self.client(heartbeat=10)
+        state['payload'] = encoded.tobytes()
+        self.assertLess(len(state['payload']), 12000)
+        for width, height in ((160,120), (320,240), (480,360), (640,480)):
+            url = f'/ws/camera/test?delivery=latest&resolution={width}x{height}'
+            async with client.ws_connect(url) as ws:
+                for i in range(2):
+                    data = (await ws.receive(timeout=2)).data
+                    preview = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+                    self.assertEqual(preview.shape[:2], (height, width))
+                    self.assertLess(preview[0].max(), 10)
+                    self.assertGreater(preview[height//2].min(), 245)
+                    if i == 0:
+                        await asyncio.sleep(.27)
+                        await ws.send_str('next')
+        self.assertEqual(state['payload'], encoded.tobytes())
+
+    async def test_invalid_preview_size_returns_400_before_upgrade(self):
+        client,_,_=await self.client()
+        async with client.get('/ws/camera/test?resolution=100000x100000') as resp:
+            self.assertEqual(resp.status,400)
+
     async def test_stream_survives_multiple_heartbeat_periods_without_jpeg_deflate(self):
         client,state,finished=await self.client()
         with self.assertNoLogs('aiohttp.server',level='ERROR'):

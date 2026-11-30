@@ -285,7 +285,13 @@ class Preview:
         return web.Response(body=content,content_type="image/jpeg",headers={"Cache-Control":"no-store","X-SO-Arm-Preview":"historical-reference-not-live","X-Source-Time-Ns":"0","X-Reference-Date":camera["reference_date"],"X-Reference-Kind":camera.get("reference_kind","historical_reference")})
 
     async def camera_socket(self, request):
+        from soarm_station.web_streams import fixed_preview, requested_preview_size
+        size = requested_preview_size(request.query)
         content,camera=self.image_bytes(request.match_info["id"])
+        if size:
+            content = await asyncio.to_thread(fixed_preview, content, size)
+            if content is None:
+                raise web.HTTPServiceUnavailable(text="Historical preview could not be decoded")
         ws=web.WebSocketResponse(protocols=["soarm_station"],heartbeat=10,max_msg_size=1024)
         await ws.prepare(request)
         try:

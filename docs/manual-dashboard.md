@@ -126,3 +126,21 @@ Projection tests cover orthonormality, right×up=back, above-table elevation and
 depth ordering. At the inspected arm pose, the 0→100% opening projects rightward
 instead of leftward. This is a browser-only correction; no service reload or
 physical movement is needed.
+
+## Diagnose a control owner disconnect
+
+The Pi dashboard writes a `Control stream closed` journal entry for each
+admitted control WebSocket. Inspect it near the reported hold time:
+
+```bash
+journalctl --user -u soarm-station.service --since '15 minutes ago' | grep -E 'Control (hold|stream closed)'
+```
+
+`peer_close` records a WebSocket close frame. A supported, browser-reported
+reason such as `tab_hidden`, `control_hidden` or `page_exit` identifies the
+client action when its message arrives. `socket_eof` and `transport_error`
+can occur without a close frame and cannot identify what interrupted the link.
+Look for a matching `Control hold` record when a scoped Hold reached the Pi
+before the socket closed. The operation ID and last forwarded sequence can be
+compared with the native owner's hold context. The last reported accepted
+sequence is sampled feedback and may lag the most recent input.

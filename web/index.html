@@ -82,8 +82,17 @@
               </div>
             </div>
             <div class="camera-footnote">
-              <span id="camera-count">No camera feeds</span
-              ><button id="camera-map-toggle" type="button" class="text-button" aria-expanded="false" aria-controls="camera-map-panel">Map cameras</button>
+              <span id="camera-count">No camera feeds</span>
+              <label class="camera-resolution">
+                Preview resolution
+                <select id="camera-preview-resolution" title="Applies to all camera views">
+                  <option value="160x120">160 × 120</option>
+                  <option value="320x240" selected>320 × 240</option>
+                  <option value="480x360">480 × 360</option>
+                  <option value="640x480">640 × 480</option>
+                </select>
+              </label>
+              <button id="camera-map-toggle" type="button" class="text-button" aria-expanded="false" aria-controls="camera-map-panel">Map cameras</button>
             </div>
             <section id="camera-map-panel" class="camera-map-panel" hidden aria-labelledby="camera-map-heading">
               <div class="section-heading">

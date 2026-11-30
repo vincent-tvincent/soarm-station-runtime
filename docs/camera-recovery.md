@@ -77,10 +77,18 @@ native runtime also loads the saved assignments.
 
 ## Browser delivery on a slow link
 
-The dashboard uses `?delivery=latest` on each camera WebSocket. It requests a
+On Operations, **Preview resolution** sets the delivered dimensions for every
+camera in that browser. It offers 160×120, 320×240 (default), 480×360 and
+640×480. Each browser saves its own selection. The Pi scales a copy of each
+frame before sending it and adds black bars if the aspect ratio differs.
+ROS, recordings and policy consumers keep the configured native dimensions.
+
+The dashboard uses `?delivery=latest&resolution=320x240` (or the selected
+size) on each camera WebSocket. It requests a
 new frame after decoding the previous one. The server samples the latest JPEG
 at that point, so skipped capture frames do not build up in the viewer's queue.
-A decode acknowledgment taking more than 250 ms switches that viewer to a
+For clients requesting latest delivery without a fixed resolution, a decode
+acknowledgment taking more than 250 ms switches that viewer to a
 half-resolution JPEG preview for frames above 12 KB. Eight consecutive replies
 under 120 ms restore full detail. Capture, camera mapping and recording continue
 at their configured settings. Other WebSocket clients can retain the original

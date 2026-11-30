@@ -2222,5 +2222,12 @@ kbd {
 #camera-map-roles label { display: grid; gap: 4px; font-size: 12px; font-weight: 600; min-width: 0; }
 #camera-map-roles select { width: 100%; min-width: 0; }
 .camera-map-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
-.camera-footnote { align-items: center; }
+.camera-footnote { align-items: center; flex-wrap: wrap; }
+.camera-resolution {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.camera-resolution select { color: #191919; }
 .camera-frame:not(.has-frame) img { visibility: hidden; }
