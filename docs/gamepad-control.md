@@ -67,10 +67,18 @@ precedence over X in the same sample; Stop/Home take precedence over both.
 
 While **Following**, squeeze the trigger to grasp. When the jaw stops closing
 against an object, the panel shows **Auto-locked**. You can release the trigger
-and carry the object with the sticks. Press **X / Square** to unlock, then cross
-the displayed pickup marker to take control of the jaw again. If you start with
-the jaw already closed, squeeze to pick up the trigger, then release it to open
-the jaw. Auto-lock becomes available on the next closing stroke. A full squeeze
+and carry the object with the sticks. To open again using the selected trigger:
+
+1. Release the trigger fully after the automatic lock.
+2. Squeeze it to the displayed **100%**. **Takeover accepted** confirms the
+   gesture. The jaw holds its current opening through the squeeze.
+3. Ease off the trigger. At the marker for the held opening, **Following**
+   resumes and further release opens the jaw.
+
+Only a fresh squeeze on the selected trigger takes over. **X / Square** still
+unlocks into pickup, and a manual X lock keeps its explicit unlock gesture.
+If you start with the jaw already closed, squeeze to pick up the trigger,
+then release it to open the jaw. Auto-lock becomes available on the next closing stroke. A full squeeze
 from an open position can lock at the closed endpoint. Each pickup can lock once.
 
 The Pi reads the gripper servo's overload flag while a closing goal leads the
@@ -79,7 +87,7 @@ trips. The encoder also triggers the lock when the issued goal and requested
 opening are both at least 3 percentage points past the jaw and it moves less
 than 0.5 percentage points for 300 ms of continuous observations. The hold
 retains up to 2 percentage points of the existing closing offset. The percentage
-shown in the panel is jaw opening.
+in the main meter is trigger squeeze. The lock note separately reports jaw opening.
 [Waveshare ST servo status register](https://docs.waveshare.com/Memory_Map_Explanation/ST_Servo_Memory_Map_Explanation)
 
 ## Speed

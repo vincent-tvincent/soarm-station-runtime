@@ -26,7 +26,9 @@ function radial(x, y, deadzone) {
 }
 
 function trigger(value, deadzone) {
-  return value <= deadzone ? 0 : (value - deadzone) / (1 - deadzone);
+  const fraction = value <= deadzone ? 0 : (value - deadzone) / (1 - deadzone);
+  // Treat the analog range displayed as 100% as the actual full-squeeze endpoint.
+  return fraction >= .995 ? 1 : fraction;
 }
 
 function inspect(raw, stickDeadzone, triggerDeadzone) {
@@ -77,6 +79,7 @@ export class GamepadInputEngine {
     this._heldOpening = null;
     this._lastGrip = 0;
     this._pickupArmed = false;
+    this._releasedSinceLock = false;
     this._buttons = null;
     this._identity = null;
     this._sourceValid = false;
@@ -120,6 +123,7 @@ export class GamepadInputEngine {
   _pickup(value, selectedValue) {
     this._setHeld(value);
     this.gripperState = "pickup";
+    this._releasedSinceLock = false;
     this.lockReason = "";
     this._lastGrip = clamp(selectedValue, 0, 1);
     this._pickupArmed = this.pickupThreshold !== null && this._lastGrip < this.pickupThreshold;
@@ -148,6 +152,7 @@ export class GamepadInputEngine {
    * This does not clear the reconnect/Stop latch; successful Start uses reset().
    */
   resetButtonBaseline(raw) {
+    this._cancelTakeoverGesture();
     const source = inspect(raw, this.stickDeadzone, this.triggerDeadzone);
     if (!source.valid) {
       this._buttons = null;
@@ -195,7 +200,13 @@ export class GamepadInputEngine {
     this.gripperState = "locked";
     this._lastGrip = clamp(selectedValue, 0, 1);
     this._pickupArmed = false;
+    this._releasedSinceLock = false;
     this.lockReason = reason;
+  }
+
+  _cancelTakeoverGesture() {
+    this._releasedSinceLock = false;
+    if (this.gripperState === "takeover") this.gripperState = "locked";
   }
 
   freezeGrasp(attempt, heldOpening, reason) {
@@ -215,9 +226,10 @@ export class GamepadInputEngine {
     };
   }
 
-  sample(raw, { enabled = false, heldOpening = null, allowSelection = true } = {}) {
+  sample(raw, { enabled = false, heldOpening = null, allowSelection = true, allowTakeover = true } = {}) {
     const source = inspect(raw, this.stickDeadzone, this.triggerDeadzone);
     if (!source.valid) {
+      this._cancelTakeoverGesture();
       const lost = this._sourceValid;
       this._sourceValid = false;
       this._buttons = null;
@@ -248,12 +260,14 @@ export class GamepadInputEngine {
     const rightSelected = source.pressed[5] && !this._buttons[5];
     this._buttons = [...source.pressed];
     if (actions.includes("stop")) {
+      this._cancelTakeoverGesture();
       this.resume_required = true;
       this._reason = "Stopped; explicit Start required";
       this._lastGrip = this.liveGrip;
       return this._empty(source, ["stop"]);
     }
     if (actions.includes("home")) {
+      this._cancelTakeoverGesture();
       this._lastGrip = this.liveGrip;
       return this._empty(source, actions);
     }
@@ -263,6 +277,7 @@ export class GamepadInputEngine {
       else if (rightSelected) triggerChanged = this.selectTrigger("right", heldOpening);
     }
     const active = enabled === true && !this.resume_required && this._heldOpening !== null;
+    if (!active || !allowTakeover) this._cancelTakeoverGesture();
     if (!active) {
       this._lastGrip = this.liveGrip;
       return this._empty(source, actions, false, triggerChanged);
@@ -273,7 +288,19 @@ export class GamepadInputEngine {
 
     const selectedValue = this.liveGrip;
 
-    if (this.gripperState === "pickup" && this.pickupThreshold !== null) {
+    if (this.gripperState === "locked" && this.lockReason && allowTakeover) {
+      if (selectedValue <= .02) this._releasedSinceLock = true;
+      if (this._releasedSinceLock && selectedValue === 1 && this._lastGrip < 1) {
+        this.gripperState = "takeover";
+        this._releasedSinceLock = false;
+        this.graspAttempt = (this.graspAttempt % 0xffffffff) + 1;
+      }
+    } else if (this.gripperState === "takeover" &&
+               selectedValue < this._lastGrip && selectedValue <= this.heldClosing) {
+      // Hold through the squeeze and return stroke until opening can only widen the held jaw.
+      this.gripperState = "following";
+      this.lockReason = "";
+    } else if (this.gripperState === "pickup" && this.pickupThreshold !== null) {
       // If pickup began at/above its threshold, require a release/repress. A
       // small hysteresis avoids interpreting threshold noise as that gesture.
       const releaseLevel = Math.max(0, this.pickupThreshold - this.triggerDeadzone);

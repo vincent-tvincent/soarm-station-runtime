@@ -104,8 +104,26 @@ def test_gamepad_contact_holds_jaw_through_release_while_body_keeps_jogging(setu
     run(0,None,12)  # Browser has now entered its existing X/Square lock state.
     assert arm.commanded_gripper==held and arm.commanded_q!=joint_reference
     assert arm.permission and arm.op['operation_id']==op_id
-    run(9,90.,12)  # Explicit unlock and the next trigger pickup.
-    assert arm.commanded_gripper>held+5 and not arm.feedback().get('frozen_grasp_attempt')
+    # A close command already in flight from the locked pickup cannot tighten
+    # after the new pickup has been admitted. Keep its window live to exercise
+    # replay rejection independently of expiry.
+    old_close = jog_body(.2, 0.)
+    old_close['jog']['grasp_attempt'] = 8
+    delayed = frame(arm, old_close, identifier='late-close')
+    arm.input(delayed)  # Original delivery while attempt 8 still owns its hold.
+    tick(arm, clock)
+    assert arm.commanded_gripper == held
+    run(9, held, 5)
+    assert arm.commanded_gripper == held and arm.op['grasp'].number == 9
+    assert not arm.feedback().get('frozen_grasp_attempt')
+    run(9, 90., 5)
+    opening = arm.commanded_gripper
+    assert opening > held and arm.windows[delayed['window_id']] > clock()
+    with pytest.raises(ValueError, match='Non-increasing sequence'):
+        arm.input(delayed)
+    tick(arm, clock)
+    assert arm.commanded_gripper >= opening and arm.op['grasp'].number == 9
+    assert arm.permission and arm.op['operation_id'] == op_id
     # Other producers using an absolute jaw goal do not opt into auto-lock.
     reads.clear()
     run(0,0.,65)

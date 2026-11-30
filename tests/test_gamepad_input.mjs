@@ -305,3 +305,84 @@ test("trigger switch outranks X, but Stop/Home outrank trigger selection", () =>
   assert.equal(e.activeTrigger, "right"); assert.equal(out.trigger_changed, false);
   assert.deepEqual(out.actions, ["stop"]);
 });
+
+for (const [side, selected, inactive] of [['left','lt','rt'],['right','rt','lt']]) {
+  test(`${side} auto-lock requires release then fresh full squeeze and captures only on the opening stroke`, () => {
+    const e=new GamepadInputEngine();
+    e.selectTrigger(side, 40);
+    e.reset(40,pad());
+    const sample=(value,other=0) => active(e,pad({[selected]:value,[inactive]:other,axes:[0,-.54,0,0]}),38);
+    sample(1);
+    const first=e.graspAttempt;
+    assert.ok(e.freezeGrasp(first,38,'NO_JAW_PROGRESS'));
+    for (const [selectedValue, other] of [[1,0],[1,1],[.85,0],[.997,1]]) {
+      close(sample(selectedValue,other).gripper_target,38);
+      assert.equal(e.gripperState,'locked');
+    }
+    close(sample(.025).gripper_target,38);
+    close(sample(.025,1).gripper_target,38);
+    assert.equal(e.gripperState,'locked','unselected trigger cannot complete the gesture');
+    const takeover=sample(.997);
+    assert.equal(e.gripperState,'takeover');
+    assert.notEqual(e.graspAttempt,first);
+    close(takeover.gripper_target,38);
+    close(takeover.translation[0],.5);
+    assert.equal(e.freezeGrasp(first,38,'NO_JAW_PROGRESS'),false);
+    close(sample(.85).gripper_target,38);
+    close(sample(1).gripper_target,38);
+    assert.equal(e.gripperState,'takeover');
+    close(sample(rawTrigger(.60)).gripper_target,40);
+    assert.equal(e.gripperState,'following');
+    assert.equal(e.freezeGrasp(first,38,'NO_JAW_PROGRESS'),false);
+    close(sample(0).gripper_target,100);
+  });
+}
+
+test('a fresh full squeeze can pick up a closed gripper when the analog trigger rounds to 100%',()=>{
+  const e=new GamepadInputEngine();
+  e.reset(0,pad({lt:.997}));
+  active(e,pad({lt:.997}),0);
+  assert.equal(e.gripperState,'pickup');
+  active(e,pad({lt:.97}),0);
+  close(active(e,pad({lt:.997}),0).gripper_target,0);
+  assert.equal(e.gripperState,'following');
+  const first=e.graspAttempt;
+  assert.ok(e.freezeGrasp(first,0,'FULLY_CLOSED'));
+  close(active(e,pad({lt:1}),0).gripper_target,0);
+  assert.equal(e.gripperState,'locked','the squeeze that closed the gripper cannot take it over');
+  active(e,pad(),0);
+  active(e,pad({lt:.997}),0);
+  assert.equal(e.gripperState,'takeover');
+  close(active(e,pad({lt:.998}),0).gripper_target,0);
+  assert.equal(e.gripperState,'takeover');
+  close(active(e,pad({lt:rawTrigger(.95)}),0).gripper_target,5);
+  assert.equal(e.freezeGrasp(first,0,'FULLY_CLOSED'),false);
+});
+
+test('a manual X lock remains a manual lock through a released-and-full trigger gesture',()=>{
+  const e=new GamepadInputEngine();
+  e.reset(40,pad());
+  active(e,pad({lt:.9}));
+  active(e,pad({lt:.9,pressed:[2]}),35);
+  active(e,pad(),35);
+  close(active(e,pad({lt:.997}),35).gripper_target,35);
+  assert.equal(e.gripperState,'locked');
+  assert.equal(e.lockReason,'');
+  assert.equal(e.graspAttempt,1);
+});
+
+test('disabled samples and source loss cannot complete or carry over an automatic unlock gesture',()=>{
+  const e=new GamepadInputEngine();
+  e.reset(40,pad());
+  active(e,pad({lt:1}));e.freezeGrasp(e.graspAttempt,30,'SERVO_OVERLOAD');
+  active(e,pad());
+  e.sample(pad({lt:1}),{enabled:false});
+  active(e,pad({lt:1}));
+  assert.equal(e.gripperState,'locked');
+  active(e,pad());active(e,pad({lt:1}));
+  assert.equal(e.gripperState,'takeover');
+  e.sample(null,{enabled:true});
+  active(e,pad({lt:1}));active(e,pad());
+  assert.equal(e.gripperState,'locked');
+  assert.equal(e.resume_required,true);
+});
