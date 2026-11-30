@@ -110,3 +110,50 @@ def test_gamepad_contact_holds_jaw_through_release_while_body_keeps_jogging(setu
     reads.clear()
     run(0,0.,65)
     assert not arm.feedback().get('frozen_grasp_attempt') and reads==[]
+
+
+def test_gamepad_jog_continues_dispatching_with_sustained_wrist_flex_stall(setup):
+    from soarm_station.motor_issues import project_motor_issues
+
+    arm, clock = setup
+    arm.config['urdf'] = str(ROOT/'models/so101/so101.urdf')
+    arm.q.update(shoulder_lift=-.87, elbow_flex=1.13)
+    arm.backend.q = dict(arm.q)
+    arm.prepare_jog()
+    begin(arm, persistent_target=True)
+    operation_id = arm.op['operation_id']
+
+    def read_and_tick():
+        arm.backend.q['wrist_flex'] = 0.0  # Simulated stuck encoder; the other axes follow.
+        tick(arm, clock)
+        arm.sample_ns = int(clock()*1e9)
+        arm.sample_sequence += 1
+
+    target = {**arm.q, 'wrist_flex':.04}
+    arm.input(frame(arm, {'positions':target, 'gripper':50.}))
+    for _ in range(4):
+        read_and_tick()
+    for i in range(610):
+        if i % 5 == 0:  # 20 Hz gamepad packets and a 100 Hz simulated motor loop.
+            arm.input(frame(arm, jog_body(), identifier=f'neutral-{i}'))
+        read_and_tick()
+
+    wrist = project_motor_issues(arm.snapshot(), arm_config=arm.config)['by_name']['wrist_flex']
+    assert wrist['code'] == 'TRACKING_NOT_PROGRESSING' and wrist['active']
+    assert wrist['tracking_error'] == pytest.approx(.04)
+    assert arm.snapshot()['stats']['no_progress_s']['wrist_flex'] >= 6
+    initial_roll = arm.q['wrist_roll']
+    writes = arm.backend.writes
+    body = jog_body()
+    body['jog']['roll'] = .2
+    for i in range(20):
+        if i % 5 == 0:
+            arm.input(frame(arm, body, identifier=f'roll-{i}'))
+        read_and_tick()
+
+    assert arm.backend.writes - writes == 20
+    assert abs(arm.q['wrist_roll'] - initial_roll) > .01
+    assert project_motor_issues(arm.snapshot(), arm_config=arm.config)['by_name']['wrist_flex']['active']
+    assert arm.q['wrist_flex'] == 0.0 and arm.last_applied == 'roll-15'
+    assert arm.permission and arm.phase == 'ACTIVE' and arm.op['operation_id'] == operation_id
+    assert not arm.hold_pending and not arm.stats['dispatch_paused'] and not arm.rejected_frames

@@ -645,6 +645,8 @@ small {
 .motor-issue.is-active { border-left-color: #d9231b; color: #b5221b; font-weight: 600; }
 .motor-table tr.selected .motor-issue { color: #ccc; }
 .motor-table tr.selected .motor-issue.is-active { color: #ffb3aa; }
+.motor-issue[data-severity="warning"] { color: #805600; border-left-color: #805600; }
+.motor-table tr.selected .motor-issue[data-severity="warning"] { color: #ffda80; border-left-color: #ffda80; }
 #motor-detail { overflow-wrap: anywhere; }
 .detail-note {
   font-size: 11px;
@@ -2022,6 +2024,7 @@ kbd {
   border-top: 1px solid var(--line);
   padding-top: 8px;
 }
+.fk-warning-key { color: #805600; }
 .fk-alert-key {
   color: var(--red, #d9231b);
 }

@@ -601,7 +601,10 @@ function renderMotors() {
                 ? "Off"
                 : "—";
           const issue=presentations.get(name);
-          return `<tr tabindex="0" data-motor="${esc(name)}" class="${name === selectedMotor ? "selected" : ""}"><td><span class="motor-name" title="${esc(name)}"><span class="motor-id">${esc(m.id ?? m.motor_id ?? "—")}</span>${esc(name)}</span><span class="motor-issue${issue.active?' is-active':''}" data-issue-state="${esc(issue.state)}" title="${esc(issue.detail)}">${esc(issue.label)}</span></td><td>${number(value, unit === "rad" ? 3 : 1)}${unit === "rad" ? "" : unit === "percent" ? "%" : ""}</td><td>${label}</td><td>${number(m.temperature_c, 0)}</td><td>${number(m.voltage_v)}</td>${hasCurrent ? `<td>${number(m.current_a, 3)}</td>` : ""}</tr>`;
+          const badges=(issue.reports || [issue]).map(report =>
+            `<span class="motor-issue${report.active?' is-active':''}" data-issue-state="${esc(report.state)}" data-severity="${esc(report.severity || 'none')}" title="${esc(report.detail)}">${esc(report.label)}</span>`
+          ).join('');
+          return `<tr tabindex="0" data-motor="${esc(name)}" class="${name === selectedMotor ? "selected" : ""}"><td><span class="motor-name" title="${esc(name)}"><span class="motor-id">${esc(m.id ?? m.motor_id ?? "—")}</span>${esc(name)}</span>${badges}</td><td>${number(value, unit === "rad" ? 3 : 1)}${unit === "rad" ? "" : unit === "percent" ? "%" : ""}</td><td>${label}</td><td>${number(m.temperature_c, 0)}</td><td>${number(m.voltage_v)}</td>${hasCurrent ? `<td>${number(m.current_a, 3)}</td>` : ""}</tr>`;
         })
         .join("")
     : '<tr><td colspan="5" class="muted">Select an arm to inspect its motors.</td></tr>';

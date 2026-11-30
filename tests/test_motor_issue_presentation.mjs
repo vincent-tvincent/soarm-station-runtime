@@ -14,7 +14,7 @@ const unknown={state:'unknown',active:null,kind:null,feedback_fresh:false,clear_
 
 test('software tracking reports have distinct labels from reported servo protection',()=>{
   for(const [code,kind,label,source] of [
-    ['TRACKING_NOT_PROGRESSING','stall','Tracking stalled','runtime_progress'],
+    ['TRACKING_NOT_PROGRESSING','stall','Tracking warning','runtime_progress'],
     ['TRACKING_STALLED','stall','Tracking stalled','runtime_error'],
     ['REFERENCE_OUTSIDE_ENVELOPE','fault','Tracking blocked','runtime_tracking'],
     ['TRACKING_ENVELOPE_LOST','fault','Tracking blocked','runtime_tracking'],
@@ -25,7 +25,9 @@ test('software tracking reports have distinct labels from reported servo protect
     const colors=new JointIssueColors(),row=motor(positive(code,kind,{source}));colors.update([row]);
     const display=motorIssuePresentation(row,colors.states);
     assert.equal(display.label,label);assert.equal(display.active,true);assert.equal(display.state,'active');
-    assert.ok(display.detail.includes(code));assert.ok(display.detail.includes(kind));
+    assert.ok(display.detail.includes(code));
+    if(code==='TRACKING_NOT_PROGRESSING')assert.match(display.detail,/Valid motion commands can continue/);
+    else assert.ok(display.detail.includes(kind));
     assert.ok(display.detail.includes(row.motion_issue.reason));
     assert.ok(display.detail.includes('tracking error 0.123 rad'));assert.ok(display.detail.includes(source));
   }
@@ -36,7 +38,7 @@ test('unknown or missing telemetry retains the prior issue and identifies it as 
   for(const row of [motor(unknown),{name:'elbow'},motor({...unknown,feedback_fresh:true})]) {
     colors.update([row]);const display=motorIssuePresentation(row,colors.states);
     assert.equal(display.active,true);assert.equal(display.state,'retained');
-    assert.equal(display.label,'Tracking stalled · retained');assert.match(display.detail,/TRACKING_NOT_PROGRESSING/);
+    assert.equal(display.label,'Previous tracking warning');assert.equal(display.severity,'warning');assert.match(display.detail,/TRACKING_NOT_PROGRESSING/);
   }
 });
 
@@ -54,7 +56,10 @@ test('overlapping software and servo reports remain distinct until their own fre
   const colors=new JointIssueColors();colors.update([motor(positive('SERVO_PROTECTION','fault'))]);
   colors.update([motor(positive())]);
   let display=motorIssuePresentation(motor(positive()),colors.states);
-  assert.match(display.label,/Servo protection \+1/);
+  assert.equal(display.label,'Servo protection · retained');
+  assert.deepEqual(display.reports.map(r=>[r.severity,r.state,r.label]), [
+    ['error','retained','Servo protection · retained'],['warning','active','Tracking warning'],
+  ]);
   assert.match(display.detail,/SERVO_PROTECTION/);assert.match(display.detail,/TRACKING_NOT_PROGRESSING/);
   colors.update([motor(clear(['stall']))]);display=motorIssuePresentation(motor(clear(['stall'])),colors.states);
   assert.equal(display.active,true);assert.equal(display.kind,'fault');
@@ -83,4 +88,16 @@ test('issue caches are scoped to arm/session and retire old sessions while missi
   for(let index=3;index<100;index++)cache.update('arm-a','session-'+index,[motor(unknown)]);
   assert.equal(cache.caches.size,2,'at most the current session per observed arm');
   assert.equal(cache.forArm('arm-a').states.size,0);
+});
+
+test('an observational tracking warning cannot replace an explicit historical tracking stall',()=>{
+  const colors=new JointIssueColors();
+  const fault=motor(positive('TRACKING_STALLED','stall',{source:'runtime_error'}));
+  const warning=motor(positive());
+  colors.update([fault]);colors.update([warning]);
+  const view=motorIssuePresentation(warning,colors.states);
+  assert.equal(view.severity,'error');
+  assert.deepEqual(view.reports.map(r=>r.label),['Tracking stalled · retained','Tracking warning']);
+  colors.update([motor(clear(['stall']))]);
+  assert.equal(colors.states.size,0);
 });

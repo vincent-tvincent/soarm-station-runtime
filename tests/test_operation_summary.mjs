@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {operationHealthSummary} from '../web/fk-view.js';
+import {JointIssueColors,operationHealthSummary} from '../web/fk-view.js';
 const row=(name,temperature_c,voltage_v,torque_enabled=true)=>({name,temperature_c,voltage_v,torque_enabled,source_state:'measured'});
 
 test('motor means include gripper and only finite available readings, with coverage',()=>{
@@ -28,4 +28,27 @@ test('operator hold is normal; real runtime errors and retained motor issues rem
  const stale=operationHealthSummary({motors,issues,stale:true});assert.equal(stale.errors.value,'1 issue');assert.match(stale.errors.detail,/retained/i);
  assert.equal(operationHealthSummary({motors,recordError:'Malformed telemetry'}).errors.active,true);
  assert.equal(operationHealthSummary({motors,inference:[{level:2,name:'policy',message:'Failed'}]}).errors.active,true);
+});
+
+test('current and previous tracking advisories do not become errors, including beside a servo fault',()=>{
+ const colors=new JointIssueColors();
+ const wrist=row('wrist_flex',29,12);
+ const read=issue=>{
+   const motors=[{...wrist,motion_issue:issue}];
+   const issues=colors.update(motors);
+   return operationHealthSummary({motors,issues}).errors;
+ };
+ const warning={active:true,feedback_fresh:true,kind:'stall',code:'TRACKING_NOT_PROGRESSING',reason:'Lag 6 s'};
+ const fault={active:true,feedback_fresh:true,kind:'fault',code:'SERVO_PROTECTION',reason:'Servo protection id=4 status=2'};
+ assert.equal(read(warning).value,'None');
+ assert.equal(read({state:'unknown'}).value,'None');
+ const mixed=read(fault);
+ assert.equal(mixed.value,'1 issue');
+ assert.match(mixed.detail,/SERVO_PROTECTION/);
+ assert.doesNotMatch(mixed.detail,/TRACKING_NOT_PROGRESSING|Lag 6 s/);
+ const cleared=read({feedback_fresh:true,clear_kinds:['fault']});
+ assert.equal(cleared.value,'None');
+ const stall=read({active:true,feedback_fresh:true,kind:'stall',code:'TRACKING_STALLED',reason:'TRACKING_STALLED: wrist_flex'});
+ assert.equal(stall.value,'1 issue');
+ assert.match(stall.detail,/TRACKING_STALLED/);
 });

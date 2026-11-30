@@ -32,6 +32,9 @@ export function jointPositionDifferences(measured, target) {
   }
   return differences;
 }
+function isTrackingWarning(issue) {
+  return issue.kind === 'stall' && issue.code === 'TRACKING_NOT_PROGRESSING';
+}
 export class JointIssueColors {
   constructor() {
     this.states = new Map();
@@ -45,7 +48,7 @@ export class JointIssueColors {
       let pending = previous?.pending || (previous ? [previous] : []);
       if (issue.active === true && ["fault", "stall"].includes(issue.kind)) {
         pending = [
-          ...pending.filter((item) => item.kind !== issue.kind),
+          ...pending.filter((item) => item.kind !== issue.kind || isTrackingWarning(item) !== isTrackingWarning(issue)),
           issue,
         ];
       } else if (!stale && !['stale','unavailable'].includes(motor.source_state) &&
@@ -56,7 +59,7 @@ export class JointIssueColors {
       }
       if (pending.length) {
         const primary =
-          pending.find((item) => item.kind === "fault") || pending.at(-1);
+          pending.find((item) => item.kind === "fault") || pending.find(item => !isTrackingWarning(item)) || pending.at(-1);
         this.states.set(motor.name, { ...primary, pending });
       } else this.states.delete(motor.name);
     }
@@ -85,15 +88,17 @@ export class JointIssueCache {
   }
 }
 function issueLabel(issue) {
+  if(isTrackingWarning(issue))return 'Tracking warning';
   if(['REFERENCE_OUTSIDE_ENVELOPE','TRACKING_ENVELOPE_LOST'].includes(issue.code))return 'Tracking blocked';
   if(issue.kind==='stall')return 'Tracking stalled';
   return {SERVO_PROTECTION:'Servo protection',FEEDBACK_ERROR:'Feedback error',
     CALIBRATION_MISMATCH:'Calibration fault'}[issue.code] || 'Reported fault';
 }
-function issueDetail(issue) {
+function issueDetail(issue, label) {
   const error=Number.isFinite(issue.tracking_error)?
     `tracking error ${issue.tracking_error.toFixed(3)} ${issue.tracking_error_unit==='percent'?'%':issue.tracking_error_unit||''}`.trim():null;
-  return [`${issueLabel(issue)} (${issue.kind}${issue.code?' · '+issue.code:''})`,issue.reason,
+  const category=isTrackingWarning(issue)?issue.code:[issue.kind,issue.code].filter(Boolean).join(' · ');
+  return [`${label} (${category})`,issue.reason,
     error,issue.source?'source '+issue.source:null].filter(Boolean).join(' · ');
 }
 export function motorIssuePresentation(motor,states,{stale=false}={}) {
@@ -101,11 +106,19 @@ export function motorIssuePresentation(motor,states,{stale=false}={}) {
   const pending=latched?.pending || (latched?[latched]:[]);
   const unavailable=stale || ['stale','unavailable'].includes(motor?.source_state);
   if(pending.length) {
-    const retained=unavailable || !current?.feedback_fresh || pending.some(issue=>
-      current?.active!==true || current.kind!==issue.kind || current.code!==issue.code);
-    return {active:true,kind:latched.kind,state:retained?'retained':'active',
-      label:issueLabel(latched)+(pending.length>1?` +${pending.length-1}`:'')+(retained?' · retained':''),
-      detail:pending.map(issueDetail).join(' / ')+(retained?' · Retained report; awaiting a fresh explicit clear.':'')};
+    const reports=pending.map(issue=>{
+      const retained=unavailable || !current?.feedback_fresh || current.active!==true ||
+        current.kind!==issue.kind || current.code!==issue.code;
+      const severity=isTrackingWarning(issue)?'warning':'error';
+      const label=retained
+        ? severity==='warning'?'Previous tracking warning':issueLabel(issue)+' · retained'
+        : issueLabel(issue);
+      const detail=issueDetail(issue,label)+(severity==='warning'?' · Advisory only. Valid motion commands can continue.':'')+
+        (retained?' · Retained report; awaiting fresh tracking or health confirmation.':'');
+      return {active:true,kind:issue.kind,state:retained?'retained':'active',severity,label,detail};
+    });
+    const primary=reports[pending.findIndex(issue=>issue.kind===latched.kind && issue.code===latched.code)];
+    return {...primary, reports, detail:reports.map(report=>report.detail).join(' / ')};
   }
   if(!unavailable && current?.state==='clear' && current.feedback_fresh && current.clear_kinds?.length)
     return {active:false,kind:null,state:'clear',label:'Following',detail:current.reason||'Fresh following feedback reported.'};
@@ -127,7 +140,11 @@ export function operationHealthSummary({arm={},motors=[],issues=new Map(),stale=
   const torque=!fresh?'Unknown':mixed?'Mixed':torqueValues.length&&torqueValues.length===motors.length
     ?torqueValues[0]?'On':'Off':'Unknown';
   const reports=[];
-  for(const motor of motors){const issue=motorIssuePresentation(motor,issues,{stale:!fresh});if(issue.active)reports.push(`${motor.name}: ${issue.detail}`);}
+  for(const motor of motors) {
+    const issue=motorIssuePresentation(motor,issues,{stale:!fresh});
+    const errors=issue.reports?.filter(report=>report.severity==='error') || [];
+    if(errors.length)reports.push(`${motor.name}: ${errors.map(report=>report.detail).join(' / ')}`);
+  }
   const fault=typeof arm.fault==='string'?arm.fault.trim():'';
   if(arm.phase==='FAULT'||fault&&!NORMAL_HOLD_REASONS.has(fault)){
     const message=fault||'Runtime fault';if(!reports.some(report=>report.includes(message)))reports.push(message);
@@ -149,7 +166,7 @@ export class FKView {
     this.yaw = -0.68;
     this.pitch = 0.42;
     this.zoom = 1;
-    element.innerHTML = `<div class="panel-subheading"><h3>Arm pose</h3><div class="fk-jacobian" id="ik-mobility" title="Measured arm conditioning: 0 = singular; nearer 1 = more balanced motion."><span>Conditioning</span><strong id="ik-conditioning-value">—</strong><span id="ik-mobility-detail" class="sr-only">Measured pose</span></div><button type="button" class="text-button" data-reset>Reset view</button></div><div class="fk-stage" tabindex="0" aria-label="Arm pose. Drag to orbit, scroll to zoom, double-click to reset."><svg viewBox="0 0 420 300" role="img" aria-label="Measured robot joint positions"></svg><span class="fk-empty">Waiting for measured pose</span></div><div class="fk-legend"><span>— Measured</span><span class="muted">┄ Target</span><span class="fk-alert-key">● Fault / stall</span><span style="display:inline-flex;align-items:center;gap:4px"><svg width="18" height="10" viewBox="0 0 18 10" aria-hidden="true"><line x1="0" y1="5" x2="18" y2="5" stroke="${DIFFERENCE_COLOR}" stroke-width="1.1" stroke-dasharray="3 4"/></svg>Position difference</span></div><div class="fk-readout"></div><p class="detail-note fk-status">Drag to orbit · scroll to zoom</p>`;
+    element.innerHTML = `<div class="panel-subheading"><h3>Arm pose</h3><div class="fk-jacobian" id="ik-mobility" title="Measured arm conditioning: 0 = singular; nearer 1 = more balanced motion."><span>Conditioning</span><strong id="ik-conditioning-value">—</strong><span id="ik-mobility-detail" class="sr-only">Measured pose</span></div><button type="button" class="text-button" data-reset>Reset view</button></div><div class="fk-stage" tabindex="0" aria-label="Arm pose. Drag to orbit, scroll to zoom, double-click to reset."><svg viewBox="0 0 420 300" role="img" aria-label="Measured robot joint positions"></svg><span class="fk-empty">Waiting for measured pose</span></div><div class="fk-legend"><span>— Measured</span><span class="muted">┄ Target</span><span class="fk-warning-key">● Tracking warning</span><span class="fk-alert-key">● Fault / stall</span><span style="display:inline-flex;align-items:center;gap:4px"><svg width="18" height="10" viewBox="0 0 18 10" aria-hidden="true"><line x1="0" y1="5" x2="18" y2="5" stroke="${DIFFERENCE_COLOR}" stroke-width="1.1" stroke-dasharray="3 4"/></svg>Position difference</span></div><div class="fk-readout"></div><p class="detail-note fk-status">Drag to orbit · scroll to zoom</p>`;
     this.svg = element.querySelector("svg");
     this.stage = element.querySelector(".fk-stage");
     const reset = () => {
@@ -219,6 +236,7 @@ export class FKView {
     this.armId = armId;
     this.controllerSession=controllerSession;
     this.issues = this.issueCaches.forArm(armId,controllerSession);
+    this.motorRows = new Map();
     this.geometry = null;
     this.target = null;
     this.draw();
@@ -232,6 +250,7 @@ export class FKView {
     this.armId=observation.armId||this.armId;
     this.controllerSession=observation.controllerSession||this.controllerSession;
     this.issues=this.issueCaches.update(this.armId,this.controllerSession,motors,{stale});
+    this.motorRows=new Map((motors || []).map(motor=>[motor.name,motor]));
     this.stale = stale;
     this.draw();
   }
@@ -362,6 +381,11 @@ export class FKView {
     this.drawAxes(baseAxes, "base");
     // Difference lines sit behind the existing arm strokes and joint markers.
     this.drawPositionDifferences();
+    const presentations = new Map();
+    for (const name of this.issues.states.keys()) {
+      const motor = this.motorRows?.get(name) || {name};
+      presentations.set(name, motorIssuePresentation(motor, this.issues.states, {stale: this.stale}));
+    }
     const drawGeometry = (g, target) => {
       if (!g) return;
       const color = target ? "#a5a5a0" : "#191919";
@@ -381,19 +405,20 @@ export class FKView {
           "data-segment-role": s.role || "link",
         });
       for (const j of g.joints) {
-        const p = this.project(j.position_m),
-          issue = !target && this.issues.states.get(j.name),
-          c = node("circle", {
-            cx: p.x,
-            cy: p.y,
-            r: target ? 3.5 : 5.5,
-            fill: issue ? "#d9231b" : color,
-            "data-joint": j.name,
-            "data-issue": issue?.state || "none",
-          });
+        const p = this.project(j.position_m);
+        const issue = !target && presentations.get(j.name);
+        if (issue?.severity === 'error' && issue.reports.some(report=>report.severity === 'warning')) {
+          this.svg.append(node("circle", {cx:p.x, cy:p.y, r:8, fill:"none",
+            stroke:"#805600", "stroke-width":1.5, "aria-hidden":"true"}));
+        }
+        const c = node("circle", {
+          cx:p.x, cy:p.y, r:target ? 3.5 : 5.5,
+          fill:issue ? (issue.severity === 'warning' ? "#805600" : "#d9231b") : color,
+          "data-joint": j.name, "data-issue": issue?.kind || "none",
+          "data-severity":issue?.severity || "none",
+        });
         const title = node("title");
-        title.textContent =
-          j.name + (issue ? " · " + (issue.reason || issue.state) : "");
+        title.textContent = issue ? j.name + " · " + issue.detail : j.name;
         c.append(title);
         this.svg.append(c);
       }
@@ -407,15 +432,14 @@ export class FKView {
     this.element.querySelector(".fk-readout").textContent = values
       ? `X ${(values[0] * 1000).toFixed(0)}   Y ${(values[1] * 1000).toFixed(0)}   Z ${(values[2] * 1000).toFixed(0)} mm`
       : "X —   Y —   Z — mm";
-    const issues = [...this.issues.states].map(
-      ([name, v]) => `${name}: ${v.reason || v.state}`,
-    );
+    const issues = [...presentations].map(([name, issue]) =>
+      `${name}: ${issue.reports.map(report=>report.label).join(' / ')}`);
     const status = this.element.querySelector(".fk-status");
     status.textContent = issues.length
       ? issues.join(" · ") + (this.stale ? " · awaiting fresh status" : "")
       : this.stale
         ? "Pose / health status is stale"
         : "Drag to orbit · scroll to zoom";
-    status.title = status.textContent;
+    status.title = [...presentations].map(([name, issue])=>`${name}: ${issue.detail}`).join(' / ') || status.textContent;
   }
 }
