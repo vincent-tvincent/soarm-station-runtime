@@ -215,7 +215,8 @@ class DashboardNode(BaseNode):
         app.router.add_get('/api/graph',self.graph_status);app.router.add_get('/api/v1/ros/graph',self.graph_status)
         app.router.add_post('/api/graph/sample',self.graph_sample);app.router.add_post('/api/v1/ros/sample',self.graph_sample)
         app.router.add_post('/api/v1/ros/watch',self.graph_watch)
-        ManualRoutes(self.config, native_socket=self.config.get('socket')).mount(app)
+        ManualRoutes(self.config, native_socket=self.config.get('socket'),
+                     trajectory_states=lambda:dict(self.states)).mount(app)
         mount_browser_leader_routes(app,self.config,root=os.environ.get('SOARM_STATION_ROOT'))
         async def conditional_hold(arm,session,principal,operation_id=None):
             def call():

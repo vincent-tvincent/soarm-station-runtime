@@ -245,3 +245,40 @@ def test_cartesian_tcp_path_appears_only_after_planner_admission_and_clears_at_c
         assert arm.trajectory_path(scope, admitted['revision'])=={'state':'none'}
     finally:
         release.set();arm.pool.shutdown()
+
+
+def test_known_trajectory_revision_still_updates_measured_trail_and_reference():
+    async def check(client, routes):
+        scope={'arm_id':'arm1','runtime_boot_id':'boot','controller_session':'controller','operation_id':'operation','operation_epoch':3}
+        revision=4
+        class Source:
+            def call(self, kind, **kwargs):
+                assert kind=='trajectory_path' and kwargs['scope']==scope
+                if not active[0]:return {'state':'none'}
+                result={'state':'unchanged','scope':dict(scope),'revision':revision}
+                if kwargs['known_revision']!=revision:
+                    result.update(state='active',positions=[HOME,{**HOME,'elbow_flex':HOME['elbow_flex']+.05}])
+                return result
+        class Observations:
+            def view(self, arm, s, r):
+                assert arm=='arm1' and s==scope and r==revision
+                return {'measured_segments_m':segments[0],'reference_geometry':reference[0]}
+        active=[True];segments=[[]];reference=[None]
+        routes.clients['arm1']=Source()
+        routes.observer=Observations()
+        query={k:str(v) for k,v in scope.items() if k!='arm_id'}
+        async def request(**extra):
+            async with client.get('/api/manual/arm1/trajectory',params={**query,**extra}) as response:
+                assert response.status==200
+                return await response.json()
+        first=await request()
+        assert first['state']=='active' and len(first['points_m'])>=2 and first['reference_geometry'] is None
+        segments[0]=[[[.2,0,.1],[.2,.001,.1]], [[.3,.01,.12]]]
+        reference[0]=routes.model('arm1').fk(HOME,37.)
+        same=await request(known_revision=revision)
+        assert same['state']=='unchanged' and 'points_m' not in same
+        assert same['frame_id']==first['frame_id'] and same['tcp_frame']==first['tcp_frame']
+        assert same['measured_segments_m']==segments[0] and same['reference_geometry']==reference[0]
+        active[0]=False
+        assert await request(known_revision=revision)=={'state':'none'}
+    asyncio.run(client_case(config(),check))

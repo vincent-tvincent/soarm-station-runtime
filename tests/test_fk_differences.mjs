@@ -171,3 +171,36 @@ test('running path hides a distant manual draft, its difference lines and its im
   assert.equal(elements.get('.fk-target-key').hidden,false);assert.equal(elements.get('.fk-difference-key').hidden,false);
   assert.notEqual(owner.svg.attributes.viewBox,planBounds);
 });
+
+test('scoped target geometry and segmented encoder trace replace only the manual draft during the plan',t=>{
+  documentFixture(t);
+  const geo = p=>({...pose([joint('wrist',p)]),position_m:p,tcp:{position_m:p,frame:'tip'},gripper_percent:42,
+    rotation_matrix:[[1,0,0],[0,1,0],[0,0,1]],segments:[{from:'base',to:'wrist',start_m:[0,0,0],end_m:p}]});
+  const actual=geo([.3,.02,.2]),draft=geo([-1.2,.8,-.5]),commanded=geo([.32,.03,.21]);
+  const owner=view(actual,draft), elements=new Map();
+  owner.element={querySelector(key){if(!elements.has(key))elements.set(key,new Element());return elements.get(key);}};
+  owner.issues=new JointIssueColors();
+  const scope={arm_id:'arm1',runtime_boot_id:'boot',controller_session:'sess',operation_id:'op',operation_epoch:4};
+  const points=[[.30,.02,.2],[.35,.03,.23]],chunks=[[[.29,.02,.19],[.30,.02,.20]],[[.32,.025,.21]]];
+  owner.poseScope={...scope};
+  owner.setTrajectory({scope,frame_id:'arm_base',tcp_frame:'tip',waypoint_count:1,points_m:points,
+                       reference_geometry:commanded,measured_segments_m:chunks});
+  const byClass=kind=>owner.svg.children.filter(n=>n.attributes.class===kind);
+  const targetSegment=()=>owner.svg.children.find(n=>n.attributes['data-pose-source']==='commanded');
+  assert.equal(Number(targetSegment().attributes.x2),owner.project(commanded.tcp.position_m).x);
+  assert.equal(owner.svg.children.some(n=>n.attributes['data-pose-source']==='draft'),false);
+  assert.equal(Number(byClass('fk-position-difference')[0].attributes['data-distance-mm']),
+    Math.hypot(.32-.30,.03-.02,.21-.20)*1000);
+  assert.equal(byClass('fk-measured-path').length,2);
+  assert.deepEqual(byClass('fk-measured-path').map(m=>m.tag),['polyline','circle']);
+  assert.notEqual(byClass('fk-planned-trajectory')[0].attributes.stroke,byClass('fk-measured-path')[0].attributes.stroke);
+  assert.equal(elements.get('.fk-target-key').textContent,'┄ Target');
+  assert.equal(elements.get('.fk-target-key').hidden,false);
+  assert.equal(elements.get('.fk-measured-path-key').hidden,false);
+  owner.poseScope={...scope,operation_epoch:5};owner.draw();
+  assert.equal(targetSegment(),undefined);assert.equal(byClass('fk-measured-path').length,0);
+  assert.equal(byClass('fk-planned-trajectory').length,0);
+  owner.setTrajectory(null);
+  assert.ok(owner.svg.children.some(n=>n.attributes['data-pose-source']==='draft'));
+  assert.equal(elements.get('.fk-measured-path-key').hidden,true);
+});

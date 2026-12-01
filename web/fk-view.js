@@ -2,6 +2,7 @@
 const NS = "http://www.w3.org/2000/svg";
 const DIFFERENCE_COLOR = "#b45b54";
 const TRAJECTORY_COLOR = "#08726d";
+const MEASURED_PATH_COLOR = "#7447a3";
 const node = (tag, attrs = {}) => {
   const n = document.createElementNS(NS, tag);
   for (const [key, value] of Object.entries(attrs)) n.setAttribute(key, value);
@@ -167,7 +168,7 @@ export class FKView {
     this.yaw = -0.68;
     this.pitch = 0.42;
     this.zoom = 1;
-    element.innerHTML = `<div class="panel-subheading"><h3>Arm pose</h3><div class="fk-jacobian" id="ik-mobility" title="Measured arm conditioning: 0 = singular; nearer 1 = more balanced motion."><span>Conditioning</span><strong id="ik-conditioning-value">—</strong><span id="ik-mobility-detail" class="sr-only">Measured pose</span></div><button type="button" class="text-button" data-reset>Reset view</button></div><div class="fk-stage" tabindex="0" aria-label="Arm pose. Drag to orbit, scroll to zoom, double-click to reset."><svg viewBox="0 0 420 300" role="img" aria-label="Measured robot joint positions"></svg><span class="fk-empty">Waiting for measured pose</span></div><div class="fk-legend"><span>— Measured</span><span class="muted fk-target-key">┄ Target</span><span class="fk-path-key" hidden style="color:${TRAJECTORY_COLOR}">━ Planned path</span><span class="fk-warning-key">● Tracking warning</span><span class="fk-alert-key">● Fault / stall</span><span class="fk-difference-key" style="display:inline-flex;align-items:center;gap:4px"><svg width="18" height="10" viewBox="0 0 18 10" aria-hidden="true"><line x1="0" y1="5" x2="18" y2="5" stroke="${DIFFERENCE_COLOR}" stroke-width="1.1" stroke-dasharray="3 4"/></svg>Position difference</span></div><div class="fk-readout"></div><p class="detail-note fk-status">Drag to orbit · scroll to zoom</p>`;
+    element.innerHTML = `<div class="panel-subheading"><h3>Arm pose</h3><div class="fk-jacobian" id="ik-mobility" title="Measured arm conditioning: 0 = singular; nearer 1 = more balanced motion."><span>Conditioning</span><strong id="ik-conditioning-value">—</strong><span id="ik-mobility-detail" class="sr-only">Measured pose</span></div><button type="button" class="text-button" data-reset>Reset view</button></div><div class="fk-stage" tabindex="0" aria-label="Arm pose. Drag to orbit, scroll to zoom, double-click to reset."><svg viewBox="0 0 420 300" role="img" aria-label="Measured robot joint positions"></svg><span class="fk-empty">Waiting for measured pose</span></div><div class="fk-legend"><span>— Measured</span><span class="muted fk-target-key">┄ Target</span><span class="fk-path-key" hidden style="color:${TRAJECTORY_COLOR}">━ Planned path</span><span class="fk-measured-path-key" hidden style="color:${MEASURED_PATH_COLOR}">┄ Measured path</span><span class="fk-warning-key">● Tracking warning</span><span class="fk-alert-key">● Fault / stall</span><span class="fk-difference-key" style="display:inline-flex;align-items:center;gap:4px"><svg width="18" height="10" viewBox="0 0 18 10" aria-hidden="true"><line x1="0" y1="5" x2="18" y2="5" stroke="${DIFFERENCE_COLOR}" stroke-width="1.1" stroke-dasharray="3 4"/></svg>Position difference</span></div><div class="fk-readout"></div><p class="detail-note fk-status">Drag to orbit · scroll to zoom</p>`;
     this.svg = element.querySelector("svg");
     this.stage = element.querySelector(".fk-stage");
     const reset = () => {
@@ -240,12 +241,14 @@ export class FKView {
     this.motorRows = new Map();
     this.geometry = null;
     this.trajectory = null;
+    this.suppressDraft = false;
+    this.poseScope = null;
     this.target = null;
     this.draw();
   }
   update(geometry, target, motors, stale = false, overlayLabel = "Target",observation = {}) {
-    this.element.querySelector(".fk-target-key").textContent =
-      "┄ " + overlayLabel;
+    this.overlayLabel = overlayLabel;
+    this.poseScope = observation.scope;
     this.geometry = geometry;
     this.target = target;
     if(observation.armId && observation.armId!==this.armId)this.controllerSession='';
@@ -304,13 +307,14 @@ export class FKView {
       this.svg.append(t);
     }
   }
-  setTrajectory(plan) {
-    if (this.trajectory === plan || (!plan && !this.trajectory)) return;
+  setTrajectory(plan, suppressDraft = !!plan) {
+    if (this.trajectory === plan && this.suppressDraft === suppressDraft) return;
     this.trajectory = plan;
+    this.suppressDraft = suppressDraft;
     this.draw();
   }
-  drawPositionDifferences() {
-    for (const difference of jointPositionDifferences(this.geometry, this.target)) {
+  drawPositionDifferences(target = this.target) {
+    for (const difference of jointPositionDifferences(this.geometry, target)) {
       const a = this.project(difference.measured), b = this.project(difference.target);
       const connector = node("line", {
         x1: a.x, y1: a.y, x2: b.x, y2: b.y,
@@ -347,15 +351,17 @@ export class FKView {
           0.06,
         )
       : [];
-    const plan = this.geometry && this.trajectory &&
+    const operation = this.trajectory?.scope;
+    const identityMatches = !operation || ['arm_id','runtime_boot_id','controller_session','operation_id','operation_epoch']
+      .every(key=>this.poseScope?.[key] === operation[key]);
+    const plan = this.geometry && this.trajectory && identityMatches &&
       this.trajectory.frame_id === this.geometry.frame_id && this.trajectory.tcp_frame === this.geometry.tcp?.frame
       ? this.trajectory : null;
-    // The manual/leader draft belongs to its input panel, not to the admitted
-    // path. Keep the draft ready for display once the running path clears.
-    const comparisonTarget = this.trajectory ? null : this.target;
+    const comparisonTarget = this.suppressDraft ? plan?.reference_geometry : this.target;
     const planned = plan ? plan.points_m.map(point => this.project(point)) : [];
+    const observed = (plan?.measured_segments_m || []).map(segment => segment.map(point => this.project(point)));
     const points = [
-      ...planned,
+      ...planned, ...observed.flat(),
       this.project([0, 0, 0]),
       ...[this.geometry, comparisonTarget]
         .filter(Boolean)
@@ -395,9 +401,12 @@ export class FKView {
     }
     this.drawAxes(baseAxes, "base");
     // Difference lines sit behind the existing arm strokes and joint markers.
-    if (comparisonTarget) this.drawPositionDifferences();
-    this.element.querySelector('.fk-target-key').hidden = !!this.trajectory;
-    this.element.querySelector('.fk-difference-key').hidden = !!this.trajectory;
+    if (comparisonTarget) this.drawPositionDifferences(comparisonTarget);
+    const targetKey=this.element.querySelector('.fk-target-key');
+    targetKey.textContent='┄ '+(this.suppressDraft?'Target':this.overlayLabel || 'Target');
+    targetKey.title=this.suppressDraft?'Current commanded joint positions and gripper opening':'';
+    targetKey.hidden=this.suppressDraft && !comparisonTarget;
+    this.element.querySelector('.fk-difference-key').hidden=this.suppressDraft && !comparisonTarget;
     const pathKey = this.element.querySelector('.fk-path-key');
     pathKey.hidden = !plan;
     if (plan) {
@@ -413,6 +422,16 @@ export class FKView {
       const end = planned.at(-1);
       this.svg.append(node('circle',{cx:end.x,cy:end.y,r:3,fill:'white',stroke:TRAJECTORY_COLOR,
         'stroke-width':1.5,'vector-effect':'non-scaling-stroke',class:'fk-trajectory-end'}));
+    }
+    this.element.querySelector('.fk-measured-path-key').hidden = !observed.length;
+    for (const segment of observed) {
+      const mark = segment.length > 1
+        ? node('polyline',{points:segment.map(p=>`${p.x},${p.y}`).join(' '),fill:'none',
+            stroke:MEASURED_PATH_COLOR,'stroke-width':2,'stroke-dasharray':'4 3','stroke-linecap':'round',
+            'vector-effect':'non-scaling-stroke',class:'fk-measured-path'})
+        : node('circle',{cx:segment[0].x,cy:segment[0].y,r:1.8,fill:MEASURED_PATH_COLOR,class:'fk-measured-path'});
+      const title=node('title');title.textContent='Measured path · encoder feedback';
+      mark.append(title);this.svg.append(mark);
     }
     const presentations = new Map();
     for (const name of this.issues.states.keys()) {
@@ -434,6 +453,7 @@ export class FKView {
           "stroke-width": target ? 3 : 4,
           "stroke-dasharray": target ? "5 5" : "",
           "stroke-linecap": "round",
+          "data-pose-source": target ? (this.suppressDraft ? "commanded" : "draft") : "measured",
           "data-segment-to": s.to,
           "data-segment-role": s.role || "link",
         });

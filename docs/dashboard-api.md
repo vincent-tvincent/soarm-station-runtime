@@ -258,3 +258,18 @@ samples of the controller's joint-space interpolation between them. An optional
 mismatched operation or a controller without an admitted path returns
 `state: none`. A browser should discard cached geometry whenever the scope
 changes, the connection drops, or it can no longer verify the plan.
+
+Both `active` and `unchanged` include dynamic observations. The field
+`reference_geometry` has the same structure as the measured FK response and
+comes from the native controller’s currently admitted joint and gripper
+reference. It is null until a fresh reference is available.
+`measured_segments_m` is an array of polylines in the same `frame_id` and
+`tcp_frame`; each vertex is a TCP position in meters reconstructed from a
+measured joint sample. Draw each segment separately.
+
+The dashboard samples at up to 10 Hz while it observes a scoped waypoint
+operation, even with no open viewer. It retains the most recent 2,048 points
+per arm and current path revision. Invalid or unavailable feedback and gaps
+over 0.5 seconds break the measured line. Completion, Hold and path replacement
+retire the old observations. The trail starts with observations actually
+acquired by this dashboard instance. No recording or motion grant is created.

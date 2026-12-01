@@ -3,13 +3,16 @@ import asyncio
 from aiohttp import web
 from .manual_control import ManualControl
 from .ipc import Client
+from .trajectory_observer import TrajectoryObserver
 
 class ManualRoutes:
-    def __init__(self, config, native_socket=None):
+    def __init__(self, config, native_socket=None, trajectory_states=None):
         self.arms = {arm['id']: arm for arm in config.get('arms', [])}
         self.clients = {arm: Client(native_socket, timeout_s=15) for arm in self.arms} if native_socket else {}
         self.models = {}
         self.step_locks = {}
+        self.observer = (TrajectoryObserver(native_socket, trajectory_states, self.model)
+                         if native_socket and trajectory_states is not None else None)
 
     def model(self, arm):
         if arm not in self.arms:
@@ -43,6 +46,12 @@ class ManualRoutes:
                                                   scope=scope, known_revision=plan['revision'])
                 if checked['state'] != 'unchanged':
                     plan = {'state': 'none'}
+            if plan['state'] in ('active','unchanged'):
+                model = self.model(arm)
+                plan.update(frame_id=model.frame, tcp_frame=model.tcp)
+                observed = self.observer.view(arm, scope, plan['revision']) if self.observer else {
+                    'measured_segments_m': [], 'reference_geometry': None}
+                plan.update(observed)
             return web.json_response(plan, headers={'Cache-Control': 'no-store'})
         except (OSError, EOFError) as exc:
             raise web.HTTPServiceUnavailable(text='Native trajectory is unavailable') from exc
@@ -109,6 +118,13 @@ class ManualRoutes:
             return web.json_response({'message': str(exc)}, status=400)
 
     def mount(self, app):
+        if self.observer:
+            async def start_observer(_app):
+                self.observer.thread.start()
+            async def stop_observer(_app):
+                await asyncio.to_thread(self.observer.close)
+            app.on_startup.append(start_observer)
+            app.on_cleanup.append(stop_observer)
         if self.clients:
             async def cleanup(_app):
                 for client in self.clients.values():

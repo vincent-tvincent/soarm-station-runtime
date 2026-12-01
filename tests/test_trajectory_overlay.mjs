@@ -26,18 +26,18 @@ test('a browser observing an external trajectory requests the admitted plan and 
   assert.equal(url.searchParams.has('known_revision'),false);
   assert.equal(visiblePath(),null);
   requests[0].resolve(admitted);await first;
-  assert.equal(visiblePath(),admitted);
+  assert.equal(visiblePath().points_m,admitted.points_m);
   panel.trajectoryNext=0;
   const read=panel.refreshTrajectory();
   await panel.refreshTrajectory();assert.equal(requests.length,2);
   assert.equal(new URL(requests[1].url,'https://station.test').searchParams.get('known_revision'),'11');
   requests[1].resolve(plan({state:'unchanged',points_m:undefined}));await read;
-  assert.equal(visiblePath(),admitted);
+  assert.equal(visiblePath().points_m,admitted.points_m);
   panel.trajectoryNext=0;
   const changed=panel.refreshTrajectory();
   const replaced=plan({revision:12,points_m:[[0,.1,.2],[.4,.5,.2]]});
   requests[2].resolve(replaced);await changed;
-  assert.equal(visiblePath(),replaced);
+  assert.equal(visiblePath().points_m,replaced.points_m);
   state.operation_id=''; state.phase='IDLE'; await panel.refreshTrajectory();
   assert.equal(visiblePath(),null);
 });
@@ -47,7 +47,7 @@ for (const event of ['hold','cancel','disconnect','arm change','session change',
     const {panel,state,requests,plan,visiblePath}=fixture();
     const first=panel.refreshTrajectory(), old=plan();
     requests[0].resolve(old);await first;
-    assert.equal(visiblePath(),old);
+    assert.equal(visiblePath().points_m,old.points_m);
     panel.trajectoryNext=0;
     const pending=panel.refreshTrajectory();
     if (event==='hold')state.phase='HOLD';
@@ -80,4 +80,46 @@ test('unavailable, unverifiable or non-finite geometry never creates a TCP path'
     await pending;
     assert.equal(visiblePath(),null,failure);
   }
+});
+
+test('plan geometry stays cached while encoder history and the commanded arm refresh on unchanged revisions',async()=>{
+  const {panel,requests,plan,visiblePath}=fixture();
+  const pose = tip=>({frame_id:'base',tcp:{frame:'tip',position_m:tip},gripper_percent:45,
+    joints:[{name:'joint',position_m:tip}],segments:[{start_m:[0,0,0],end_m:tip}]});
+  const firstRef=pose([.1,.2,.4]), nextRef=pose([.12,.23,.43]);
+  const trace=[[[.03,.04,.35],[.05,.05,.36]],[[.08,.09,.38]]];
+  async function load(value){
+    panel.trajectoryNext=0;
+    const work=panel.refreshTrajectory();requests.at(-1).resolve(value);await work;
+    return visiblePath();
+  }
+  const incoming=plan({reference_geometry:firstRef,measured_segments_m:trace});
+  let v=await load(incoming);
+  assert.equal(v.reference_geometry,firstRef);assert.equal(v.measured_segments_m,trace);
+  const update=plan({state:'unchanged',reference_geometry:nextRef,measured_segments_m:[...trace,[[.11,.2,.42]]]});
+  delete update.points_m;
+  v=await load(update);
+  assert.equal(v.points_m,incoming.points_m);
+  assert.equal(v.reference_geometry,nextRef);assert.equal(v.measured_segments_m,update.measured_segments_m);
+  v=await load({...update,reference_geometry:null,measured_segments_m:[]});
+  assert.equal(v.reference_geometry,null);assert.deepEqual(v.measured_segments_m,[]);
+  v=await load({...update,frame_id:'different'});
+  assert.equal(v.reference_geometry,null);assert.deepEqual(v.measured_segments_m,[]);
+  v=await load({...update,reference_geometry:{...firstRef,gripper_percent:null},measured_segments_m:[[[0,0,NaN]]]});
+  assert.equal(v.reference_geometry,null);assert.deepEqual(v.measured_segments_m,[]);
+  v=await load(plan({revision:12,points_m:[[.4,0,0],[.5,0,0]]}));
+  assert.ok(v.revision===12 && v.reference_geometry===null && !v.measured_segments_m.length);
+});
+
+test('unadmitted TRAJECTORY status suppresses a manual draft until the operation ends',async()=>{
+  const {panel,state,requests}=fixture();
+  const calls=[];
+  panel.fk.setTrajectory=(value,suppress)=>calls.push([value,suppress]);
+  state.phase='PREPARING';
+  const work=panel.refreshTrajectory();
+  assert.deepEqual(calls.at(-1),[null,true]);
+  requests[0].resolve({state:'none'});await work;
+  assert.deepEqual(calls.at(-1),[null,true]);
+  state.phase='HOLD';await panel.refreshTrajectory();
+  assert.deepEqual(calls.at(-1),[null,undefined]);
 });

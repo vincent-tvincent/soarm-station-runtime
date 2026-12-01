@@ -1017,7 +1017,7 @@ export class ManualPanel {
   }
   clearTrajectory() {
     this.trajectoryScope = null;
-    this.trajectoryRevision = null;
+    this.trajectoryView = null;
     this.trajectoryNext = 0;
     this.fk?.setTrajectory?.(null);
   }
@@ -1038,31 +1038,50 @@ export class ManualPanel {
     if (!this.trajectoryScope || Object.keys(scope).some(key => scope[key] !== this.trajectoryScope[key])) {
       this.clearTrajectory();
       this.trajectoryScope = scope;
+      if (state.operation_type === "TRAJECTORY") this.fk.setTrajectory(null, true);
     }
     const current = this.trajectoryScope;
     if (this.trajectoryPending || performance.now() < this.trajectoryNext) return;
     this.trajectoryPending = true;
     const query = new URLSearchParams(current);
-    if (this.trajectoryRevision != null) query.set('known_revision', this.trajectoryRevision);
+    if (this.trajectoryView) query.set('known_revision', this.trajectoryView.revision);
     try {
       const plan = await this.client.request(`/api/manual/${encodeURIComponent(this.arm)}/trajectory?${query}`);
       if (this.trajectoryScope !== current || !this.connected || this.client.connected === false) return;
       const matches = Object.keys(current).every(key => plan.scope?.[key] === current[key]);
-      if (matches && plan.state === 'unchanged' && plan.revision === this.trajectoryRevision) return;
-      if (matches && plan.state === 'active' && Number.isSafeInteger(plan.revision) &&
-          typeof plan.frame_id === 'string' && plan.frame_id && typeof plan.tcp_frame === 'string' && plan.tcp_frame &&
-          Array.isArray(plan.points_m) && plan.points_m.length >= 2 && plan.points_m.length <= 1025 &&
-          plan.points_m.every(p => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite))) {
-        this.trajectoryRevision = plan.revision;
-        this.fk.setTrajectory(plan);
+      const old = this.trajectoryView;
+      const unchanged = matches && plan.state === 'unchanged' && old && plan.revision === old.revision;
+      const point = p => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite);
+      const admitted = matches && plan.state === 'active' && Number.isSafeInteger(plan.revision) &&
+        typeof plan.frame_id === 'string' && plan.frame_id && typeof plan.tcp_frame === 'string' && plan.tcp_frame &&
+        Array.isArray(plan.points_m) && plan.points_m.length >= 2 && plan.points_m.length <= 1025 &&
+        plan.points_m.every(point);
+      if (unchanged || admitted) {
+        const base = unchanged ? old : plan;
+        // Older dashboards return no dynamic fields with 'unchanged'. Never
+        // carry live reference geometry or observations across such a response.
+        const sameFrame = base.frame_id === plan.frame_id && base.tcp_frame === plan.tcp_frame;
+        const segments = sameFrame && plan.measured_segments_m;
+        const validSegments = Array.isArray(segments) && segments.length <= 2048 &&
+          segments.every(segment => Array.isArray(segment) && segment.length > 0 && segment.length <= 2048) &&
+          segments.reduce((count,segment)=>count+segment.length,0) <= 2048 &&
+          segments.every(segment => segment.every(point));
+        const ref = sameFrame && plan.reference_geometry;
+        const validReference = ref && ref.frame_id === base.frame_id && ref.tcp?.frame === base.tcp_frame &&
+          point(ref.tcp.position_m) && Number.isFinite(ref.gripper_percent) &&
+          Array.isArray(ref.joints) && ref.joints.length > 0 && ref.joints.every(j => point(j?.position_m)) &&
+          Array.isArray(ref.segments) && ref.segments.length > 0 && ref.segments.every(s => point(s?.start_m) && point(s?.end_m));
+        this.trajectoryView = {...base, reference_geometry:validReference ? ref : null,
+          measured_segments_m:validSegments ? segments : []};
+        this.fk.setTrajectory(this.trajectoryView);
       } else {
-        this.trajectoryRevision = null;
-        this.fk.setTrajectory(null);
+        this.trajectoryView = null;
+        this.fk.setTrajectory(null, state.operation_type === 'TRAJECTORY');
       }
     } catch {
       if (this.trajectoryScope === current) {
-        this.trajectoryRevision = null;
-        this.fk.setTrajectory(null);
+        this.trajectoryView = null;
+        this.fk.setTrajectory(null, state.operation_type === 'TRAJECTORY');
       }
     } finally {
       this.trajectoryPending = false;
@@ -1078,9 +1097,11 @@ export class ManualPanel {
     if (!measured) { this.renderConditioning(null,true); return; }
     this.poseLoading = true;
     const arm = this.arm;
+    const state = this.stateForArm();
     const observation = {
-      armId: arm,
-      controllerSession: this.stateForArm().controller_session,
+      armId:arm, controllerSession:state.controller_session,
+      scope:{arm_id:arm, runtime_boot_id:state.runtime_boot_id, controller_session:state.controller_session,
+        operation_id:state.operation_id, operation_epoch:state.operation_epoch},
     };
     try {
       const host = this.hosts.find(
@@ -1100,7 +1121,9 @@ export class ManualPanel {
         `/api/manual/${encodeURIComponent(arm)}/fk`,
         { ...measured, target: visualOverlay },
       );
-      if (arm !== this.arm || !this.connected || observation.controllerSession !== this.stateForArm().controller_session) return;
+      const live = this.stateForArm();
+      if (arm !== this.arm || !this.connected || ['runtime_boot_id','controller_session','operation_id','operation_epoch']
+          .some(key=>observation.scope[key] !== live[key])) return;
       const g = value.measured;
       this.renderConditioning(g.jacobian, !this.stateForArm().feedback_valid);
       const readouts = {
