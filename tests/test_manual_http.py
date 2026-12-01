@@ -137,3 +137,111 @@ def test_busy_step_returns_409_without_blocking_describe_or_an_independent_arm()
         status,body=await first;assert status==200 and body['target']['gripper']==40.
         assert len(calls)==2
     asyncio.run(client_case(configuration,check,{'arm1':Model(True),'arm2':Model()}))
+
+
+def test_active_trajectory_route_uses_the_native_path_and_exact_operation_identity(monkeypatch):
+    from soarm_station import control
+    from soarm_station.worker import Runtime
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(control, 'now', lambda: 10.)
+    configuration = config()
+    arm = control.ArmController(configuration['arms'][0], configuration, 'boot', {})
+    arm.q = dict(HOME)
+    arm.gripper = 42.
+    arm.sample_time = 10.
+    destination = {**HOME, 'shoulder_pan': HOME['shoulder_pan'] + .5}
+    def waypoint(q):
+        return {'time_s':1., 'positions':q, 'gripper':42.}
+    calls = []
+    class Local:
+        def call(self, kind, **kwargs):
+            calls.append(kind)
+            return Runtime.call(SimpleNamespace(arms={'arm1':arm}), {'op':kind, **kwargs})
+    async def check(client, routes):
+        routes.clients['arm1'] = Local()
+        arm.set_permission(True, 'external-operator', arm.session)
+        grant = arm.begin({'principal':'external-operator', 'runtime_boot_id':'boot','controller_session':arm.session,
+                           'operation_type':'TRAJECTORY','mode':'STREAM'})
+        scope = {key:str(grant[key]) for key in ('runtime_boot_id','controller_session','operation_id','operation_epoch')}
+        url = '/api/manual/arm1/trajectory'
+        async def read(**params):
+            async with client.get(url,params={**scope,**params}) as response:
+                assert response.status==200 and response.headers['Cache-Control']=='no-store'
+                return await response.json()
+        assert (await read())['state']=='none'
+        def replace(waypoints, revision):
+            arm.input({**{key:grant[key] for key in ('runtime_boot_id','controller_session','operation_id','operation_epoch','window_id')},
+                       'principal':'external-operator', 'sequence':revision, 'semantic_revision':revision,
+                       'input_id':str(revision), 'frame_kind':'COMMAND','body':{'points':waypoints}})
+        replace([waypoint(destination)],1)
+        before = (arm.backend.writes,dict(arm.windows))
+        plan = await read()
+        assert plan['state']=='active' and plan['waypoint_count']==1 and plan['scope']['operation_id']==grant['operation_id']
+        assert plan['frame_id']=='arm1_base' and plan['tcp_frame']=='gripper_frame_link'
+        points = plan['points_m']
+        model=routes.model('arm1')
+        assert points[0]==model.fk(HOME,42.)['position_m']
+        assert points[-1]==pytest.approx(model.fk(destination,42.)['position_m'])
+        middle={name:(HOME[name]+destination[name])/2 for name in HOME}
+        assert points[len(points)//2]==pytest.approx(model.fk(middle,42.)['position_m'])
+        for key in scope:
+            assert (await read(**{key:'0' if key=='operation_epoch' else 'other'}))['state']=='none'
+        assert (await read(known_revision=plan['revision']))['state']=='unchanged'
+        assert (arm.backend.writes,arm.windows)==before
+        replace([waypoint(HOME)],2)
+        replacement = await read(known_revision=plan['revision'])
+        assert replacement['revision']!=plan['revision'] and replacement['points_m'][-1]==points[0]
+        arm._hold('CANCELED')
+        assert (await read(known_revision=replacement['revision']))['state']=='none'
+        assert set(calls)=={'trajectory_path'}
+    try:asyncio.run(client_case(configuration,check))
+    finally:arm.pool.shutdown()
+
+
+def test_trajectory_projection_is_discarded_when_operation_ends_during_fk():
+    async def check(client, routes):
+        class Source:
+            def call(self, kind, **kwargs):
+                if kwargs['known_revision'] is not None:
+                    return {'state':'none'}
+                return {'state':'active','scope':kwargs['scope'],'revision':4,'positions':[HOME,HOME]}
+        routes.clients['arm1'] = Source()
+        async with client.get('/api/manual/arm1/trajectory',
+                              params={'runtime_boot_id':'b','controller_session':'c','operation_id':'o','operation_epoch':1}) as response:
+            assert await response.json()=={'state':'none'}
+    asyncio.run(client_case(config(),check))
+
+
+def test_cartesian_tcp_path_appears_only_after_planner_admission_and_clears_at_completion(monkeypatch):
+    from soarm_station import control, kinematics
+    from threading import Event
+
+    monkeypatch.setattr(control, 'now', lambda: 10.)
+    cfg=config()
+    arm=control.ArmController(cfg['arms'][0],cfg,'boot',{})
+    arm.q=dict(HOME);arm.gripper=42.;arm.sample_time=10.
+    dest={**HOME,'shoulder_pan':HOME['shoulder_pan']+.1}
+    release=Event()
+    def planner(*args):
+        assert release.wait(timeout=2)
+        return [{'time_s':1.,'positions':dest,'gripper':42.}]
+    monkeypatch.setattr(kinematics,'plan_cartesian',planner)
+    try:
+        arm.set_permission(True,'external-operator',arm.session)
+        grant=arm.begin({'principal':'external-operator','runtime_boot_id':'boot','controller_session':arm.session,
+                         'operation_type':'TRAJECTORY','mode':'INLINE','payload_kind':'CARTESIAN_TARGET',
+                         'cartesian':[{'frame_id':'arm1_base','position':[.1,.2,.3],'duration_s':1.}]})
+        scope={key:grant[key] for key in ('arm_id','runtime_boot_id','controller_session','operation_id','operation_epoch')}
+        assert arm.phase=='PREPARING' and arm.trajectory_path(scope)=={'state':'none'}
+        release.set();arm.plan_job.result(timeout=2)
+        assert arm.trajectory_path(scope)=={'state':'none'}  # Still waiting for owner admission.
+        arm._tick(10.,.01)
+        admitted=arm.trajectory_path(scope)
+        assert admitted['state']=='active' and admitted['positions']==[HOME,dest]
+        arm.q=dest;arm.sample_time=11.
+        arm._tick(11.,1.)
+        assert arm.completed[scope['operation_id']]['reason']=='PATH_COMPLETE'
+        assert arm.trajectory_path(scope, admitted['revision'])=={'state':'none'}
+    finally:
+        release.set();arm.pool.shutdown()

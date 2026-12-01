@@ -219,6 +219,25 @@ class ManualControl:
             frames[joint['child']] = transform.copy()
         return transform, origins, axes, frames
 
+    def trajectory_tcp(self, positions):
+        """Sample the owner's linear joint interpolation using the configured TCP."""
+        if not 2 <= len(positions) <= 257:
+            raise ValueError('Expected a trajectory seed and 1 to 256 admitted waypoints')
+        previous = self._q(positions[0])
+        points = [self._forward(previous)[0][:3, 3].tolist()]
+        # Keep every waypoint and bound the worst-case work per path revision.
+        segment_limit = min(256, 1024 // (len(positions) - 1))
+        for waypoint in positions[1:]:
+            target = self._q(waypoint)
+            delta = target - previous
+            steps = min(segment_limit, max(1, math.ceil(float(np.max(np.abs(delta))) / .05)))
+            for step in range(1, steps + 1):
+                q = previous + delta * (step / steps)
+                points.append(self._forward(q)[0][:3, 3].tolist())
+            previous = target
+        return {'frame_id': self.frame, 'tcp_frame': self.tcp, 'points_m': points,
+                'waypoint_count': len(positions) - 1}
+
     def fk(self, positions_rad, gripper_percent):
         """Report geometry for every finite named body pose."""
         q = self._q(positions_rad); g = self._gripper(gripper_percent)

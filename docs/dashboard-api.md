@@ -238,3 +238,23 @@ Trusted mode can start without a token. Empty bearer values never grant access.
 Browser mutations/WebSockets keep same-origin checks. This change only affects
 opening the dashboard; it does not enable motion, change actuator ownership or
 resume an earlier operation.
+
+## Active trajectory in the arm pose view
+
+The **Active TCP path** line in the Operations pose view samples the native
+controller's admitted joint trajectory using the configured URDF. The hollow
+circle marks its final TCP position. The line follows the active arm even when
+another browser or an API client submitted the operation. Cartesian plans
+appear after IK and trajectory admission. A hold, cancellation or completion
+removes the line.
+
+`GET /api/manual/{arm}/trajectory` takes `runtime_boot_id`,
+`controller_session`, `operation_id` and `operation_epoch` from that arm's
+status. An active plan returns its scope, integer revision, `frame_id`,
+`tcp_frame`, `waypoint_count` and `points_m` as XYZ coordinates in meters.
+The samples include the admitted start pose and every waypoint, with bounded
+samples of the controller's joint-space interpolation between them. An optional
+`known_revision` returns `state: unchanged` for the same active plan. A
+mismatched operation or a controller without an admitted path returns
+`state: none`. A browser should discard cached geometry whenever the scope
+changes, the connection drops, or it can no longer verify the plan.

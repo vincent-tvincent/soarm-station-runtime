@@ -338,6 +338,25 @@ class ArmController:
             self.model_state='WAIT' if kind=='MODEL' else 'IDLE';self.model_reason=''
             return self.feedback()
 
+    def trajectory_path(self, scope, known_revision=None):
+        """Read immutable admitted waypoints without granting or renewing control."""
+        with self.lock:
+            if not self.op or not self.path:
+                return {'state': 'none'}
+            identity = {'arm_id': self.id, 'runtime_boot_id': self.boot, 'controller_session': self.session,
+                        'operation_id': self.op['operation_id'], 'operation_epoch': self.epoch}
+            if scope != identity:
+                return {'state': 'none'}
+            revision = self.generation
+            path = self.path
+
+        # A stream replacement installs a new list; the points of the previous
+        # path remain immutable. Serialization and FK do not hold the motor lock.
+        if revision == known_revision:
+            return {'state': 'unchanged', 'scope': identity, 'revision': revision}
+        return {'state': 'active', 'scope': identity, 'revision': revision,
+                'positions': [positions for _, positions, _ in path]}
+
     def feedback(self):
         with self.lock:
             if not self.op: return {'phase':self.phase,'stream_ready':False}

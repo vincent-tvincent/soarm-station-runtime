@@ -215,6 +215,7 @@ function connection(info) {
   graph?.setConnected(connected || phase === "degraded");
   policies?.setConnected(connected);
   cameraMapping.setConnected(connected);
+  if (!connected || phase === 'degraded') manual?.clearTrajectory();
   $("disconnect").hidden = false;
   $("disconnect").disabled = phase === "connecting";
   $("disconnect").textContent = connected ? "Disconnect" : "Reconnect";

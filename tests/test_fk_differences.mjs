@@ -127,3 +127,23 @@ test('FK joint and accessible labels distinguish previous warnings from a simult
   assert.match(circle.children[0].textContent,/Previous tracking warning/);
   assert.match(circle.children[0].textContent,/Servo protection/);
 });
+
+test('active native TCP path uses the measured view projection, orbits, and clears', t => {
+  documentFixture(t);
+  const p=[.05,.03,.08];
+  const geometry={...pose([joint('elbow',p)]),position_m:p,tcp:{position_m:p,frame:'tip'},
+    rotation_matrix:[[1,0,0],[0,1,0],[0,0,1]],segments:[]};
+  const owner=view(geometry,null), elements=new Map();
+  owner.element={querySelector(key){if(!elements.has(key))elements.set(key,new Element());return elements.get(key);}};
+  owner.issues=new JointIssueColors();
+  const plan={frame_id:'arm_base',tcp_frame:'tip',waypoint_count:2,points_m:[[0,.1,.2],[.05,.08,.22],[.1,.1,.25]]};
+  const overlay=()=>owner.svg.children.find(n=>n.attributes.class==='fk-planned-trajectory');
+  owner.setTrajectory(plan);
+  assert.ok(overlay());assert.equal(elements.get('.fk-path-key').hidden,false);
+  const before=overlay().attributes.points;
+  owner.yaw+=.6;owner.draw();assert.notEqual(overlay().attributes.points,before);
+  owner.setTrajectory({...plan,tcp_frame:'other'});assert.equal(overlay(),undefined);
+  owner.setTrajectory({...plan,frame_id:'other'});assert.equal(overlay(),undefined);
+  owner.setTrajectory(plan);owner.setTrajectory(null);assert.equal(overlay(),undefined);
+  assert.equal(elements.get('.fk-path-key').hidden,true);
+});

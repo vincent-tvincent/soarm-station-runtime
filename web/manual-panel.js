@@ -129,7 +129,7 @@ export class ManualPanel {
     });
     window.addEventListener("blur", () => this.clearKeys());
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden) {this.clearKeys();this.pauseBrowserLeader('Following paused because the page is hidden.', 'tab_hidden');}
+      if (document.hidden) {this.clearKeys();this.clearTrajectory();this.pauseBrowserLeader('Following paused because the page is hidden.', 'tab_hidden');}
     });
     window.addEventListener('pagehide',()=>this.pauseBrowserLeader('Following stopped when the page closed.', 'page_exit'));
     document.addEventListener("focusin", (e) => {
@@ -184,6 +184,7 @@ export class ManualPanel {
   setVisible(value, poseVisible = value) {
     this.visible = value;
     this.poseVisible = poseVisible;
+    if (!poseVisible) this.clearTrajectory();
     this.gamepad?.setActive(value && this.mode === "gamepad");
     if (!value) {this.clearKeys();this.pauseBrowserLeader('Following paused because Control is not visible.', 'control_hidden');}
     if (poseVisible) {
@@ -204,6 +205,7 @@ export class ManualPanel {
     // Explicit client disconnect or the operation's socket-close event still does.
     this.connected = Boolean(connected || ownSocketOpen);
     this.resources = resources;
+    if (!connected || armChanged) this.clearTrajectory();
     if(armChanged || !this.connected || (previousSession && previousSession!==snapshot.arms?.[arm]?.controller_session))
       this.pauseBrowserLeader(armChanged?'Follower selection changed. Follow to start again.':'Follower connection changed. Follow to start again.');
     if (armChanged) {
@@ -220,6 +222,7 @@ export class ManualPanel {
       this.gamepad?.resetForArm();
       this.renderConditioning(null,true);
     }
+    void this.refreshTrajectory();
     // Initial status can select the default arm before connect() announces its
     // connected state. Fetch capabilities when that connection becomes ready.
     if (arm && this.connected && (armChanged || !wasConnected))
@@ -1012,7 +1015,63 @@ export class ManualPanel {
       this.solving = false;
     }
   }
+  clearTrajectory() {
+    this.trajectoryScope = null;
+    this.trajectoryRevision = null;
+    this.trajectoryNext = 0;
+    this.fk?.setTrajectory?.(null);
+  }
+
+  async refreshTrajectory() {
+    const state = this.stateForArm();
+    if (!this.connected || this.client.connected === false || !(this.poseVisible ?? this.visible) ||
+        globalThis.document?.hidden || !state.feedback_valid || !state.permission ||
+        !['DIRECT','TRAJECTORY'].includes(state.operation_type) ||
+        !['READY','PREPARING','ACTIVE','PAUSED'].includes(state.phase) ||
+        !state.runtime_boot_id || !state.controller_session || !state.operation_id ||
+        !Number.isSafeInteger(state.operation_epoch)) {
+      if (this.trajectoryScope) this.clearTrajectory();
+      return;
+    }
+    const scope = {arm_id:this.arm, runtime_boot_id:state.runtime_boot_id, controller_session:state.controller_session,
+                   operation_id:state.operation_id, operation_epoch:state.operation_epoch};
+    if (!this.trajectoryScope || Object.keys(scope).some(key => scope[key] !== this.trajectoryScope[key])) {
+      this.clearTrajectory();
+      this.trajectoryScope = scope;
+    }
+    const current = this.trajectoryScope;
+    if (this.trajectoryPending || performance.now() < this.trajectoryNext) return;
+    this.trajectoryPending = true;
+    const query = new URLSearchParams(current);
+    if (this.trajectoryRevision != null) query.set('known_revision', this.trajectoryRevision);
+    try {
+      const plan = await this.client.request(`/api/manual/${encodeURIComponent(this.arm)}/trajectory?${query}`);
+      if (this.trajectoryScope !== current || !this.connected || this.client.connected === false) return;
+      const matches = Object.keys(current).every(key => plan.scope?.[key] === current[key]);
+      if (matches && plan.state === 'unchanged' && plan.revision === this.trajectoryRevision) return;
+      if (matches && plan.state === 'active' && Number.isSafeInteger(plan.revision) &&
+          typeof plan.frame_id === 'string' && plan.frame_id && typeof plan.tcp_frame === 'string' && plan.tcp_frame &&
+          Array.isArray(plan.points_m) && plan.points_m.length >= 2 && plan.points_m.length <= 1025 &&
+          plan.points_m.every(p => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite))) {
+        this.trajectoryRevision = plan.revision;
+        this.fk.setTrajectory(plan);
+      } else {
+        this.trajectoryRevision = null;
+        this.fk.setTrajectory(null);
+      }
+    } catch {
+      if (this.trajectoryScope === current) {
+        this.trajectoryRevision = null;
+        this.fk.setTrajectory(null);
+      }
+    } finally {
+      this.trajectoryPending = false;
+      if (this.trajectoryScope === current) this.trajectoryNext = performance.now() + 300;
+    }
+  }
+
   async refreshPose() {
+    void this.refreshTrajectory();
     if (!(this.poseVisible ?? this.visible) || !this.connected || !this.arm || this.poseLoading)
       return;
     const measured = this.measured();

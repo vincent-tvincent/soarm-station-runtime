@@ -18,6 +18,37 @@ class ManualRoutes:
             self.models[arm] = ManualControl(self.arms[arm])
         return self.models[arm]
 
+    async def trajectory(self, request):
+        arm = request.match_info['arm']
+        if arm not in self.arms:
+            raise web.HTTPNotFound(text='Unknown arm resource')
+        native = self.clients.get(arm)
+        if native is None:
+            raise web.HTTPServiceUnavailable(text='Native trajectory is unavailable')
+        try:
+            scope = {'arm_id': arm, **{key: request.query[key] for key in
+                     ('runtime_boot_id', 'controller_session', 'operation_id')}}
+            scope['operation_epoch'] = int(request.query['operation_epoch'])
+            known = request.query.get('known_revision')
+            if known is not None:
+                known = int(known)
+            plan = await asyncio.to_thread(native.call, 'trajectory_path', arm_id=arm,
+                                           scope=scope, known_revision=known)
+            if plan['state'] == 'active':
+                positions = plan.pop('positions')
+                plan.update(await asyncio.to_thread(self.model(arm).trajectory_tcp, positions))
+                # FK runs outside the motor-owner lock. Discard the result if
+                # the operation ended or the admitted stream path was replaced.
+                checked = await asyncio.to_thread(native.call, 'trajectory_path', arm_id=arm,
+                                                  scope=scope, known_revision=plan['revision'])
+                if checked['state'] != 'unchanged':
+                    plan = {'state': 'none'}
+            return web.json_response(plan, headers={'Cache-Control': 'no-store'})
+        except (OSError, EOFError) as exc:
+            raise web.HTTPServiceUnavailable(text='Native trajectory is unavailable') from exc
+        except (KeyError, TypeError, ValueError) as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
+
     async def handle(self, request):
         arm, operation = request.match_info['arm'], request.match_info['operation']
         try:
@@ -83,6 +114,7 @@ class ManualRoutes:
                 for client in self.clients.values():
                     client.close()
             app.on_cleanup.append(cleanup)
+        app.router.add_get('/api/manual/{arm}/trajectory', self.trajectory)
         app.router.add_get('/api/manual/{arm}/{operation:describe}', self.handle)
         app.router.add_post('/api/manual/{arm}/{operation:fk|step|analog-step|preset|roll}', self.handle)
         return self

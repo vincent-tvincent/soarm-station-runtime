@@ -130,6 +130,7 @@ class Runtime:
             'arms':{n:a.snapshot() for n,a in self.arms.items()},'cameras':{n:a.snapshot() for n,a in self.cameras.items()}}
         if r.get('arm_id') not in self.arms: raise ValueError('Unknown arm resource')
         a=self.arms[r['arm_id']]
+        if op=='trajectory_path':return a.trajectory_path(r['scope'],r.get('known_revision'))
         if op=='manual_prepare':
             return a.prepare_jog()
         if op=='manual_calculate':
