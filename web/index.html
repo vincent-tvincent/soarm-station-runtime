@@ -62,7 +62,8 @@
           <div><span>Average voltage</span><strong id="summary-voltage">—</strong><small>V</small></div>
         </div>
         <div class="operations-workspace">
-          <section class="observation">
+          <div id="operations-visuals" class="operations-visuals">
+          <section class="observation" id="camera-observation">
             <div class="section-heading">
               <h2>Observation</h2>
               <div
@@ -109,6 +110,9 @@
               <p id="camera-map-status" role="status" aria-live="polite"></p>
             </section>
           </section>
+          <div id="fk-dock-divider" class="fk-dock-divider" role="separator" aria-label="Resize camera and arm pose views"
+            aria-controls="camera-observation manual-fk" aria-orientation="vertical" tabindex="0" hidden></div>
+          </div>
           <aside class="operation-panel">
             <div class="section-heading">
               <h2>Operator panel</h2>
@@ -144,6 +148,11 @@
               </button>
             </div>
             <div class="panel-body">
+              <div class="active-operation">
+                <span class="eyebrow">Active operation</span>
+                <strong id="active-operation">No active operation</strong>
+                <span id="operation-detail" class="caption muted">Permission is separate from torque.</span>
+              </div>
               <section
                 id="panel-status"
                 role="tabpanel"
@@ -326,13 +335,6 @@
                 </div>
                 <p id="validation-message" class="caption" role="status"></p>
               </section>
-            <div class="active-operation">
-              <span class="eyebrow">Active operation</span
-              ><strong id="active-operation">No active operation</strong
-              ><span id="operation-detail" class="caption muted"
-                >Permission is separate from torque.</span
-              >
-            </div>
             </div>
             <div id="operator-control-actions" class="operator-control-actions" hidden></div>
             </div>

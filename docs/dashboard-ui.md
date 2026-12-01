@@ -29,6 +29,22 @@ source/staleness is visible. Clicking a motor reveals its reported goal and
 fault availability. The SO-101 adapter currently reports no electrical current;
 raw servo load is not labeled as amperes.
 
+**Active operation** sits directly above the per-motor monitor in Status.
+It stays visible when switching to Control or Payload.
+
+In **Arm pose**, select **Dock** in the panel corner to move the live FK
+view between Observation and the operator controls. Drag the divider to
+share the available width between the cameras and arm. On narrow screens
+the views stack and the divider adjusts their heights. You can also focus
+the divider and use the arrow keys. Select **Return** in the same corner
+to restore the panel. The current view and trajectory stay in place as
+you switch layouts.
+
+During joint and Cartesian trajectories, **Planned path** appears
+automatically. **Measured path** traces the gripper from encoder readings.
+Joint trajectories also show the remaining waypoint poses. The overlays
+clear when the operation ends.
+
 Camera layouts preserve native image ratios and never crop. **Equal** is the
 initial layout. Configure each visible camera name with `cameras[].label` beside
 its device binding; captions, accessible names and policy choices follow that

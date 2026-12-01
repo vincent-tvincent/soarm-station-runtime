@@ -12,7 +12,7 @@ import { StationClient } from "./transport.js";
 import { GraphExplorer } from "./graph.js";
 import { ManualPanel } from "./manual-panel.js";
 import { PolicyManagement } from "./policy-management.js";
-import { fitRect, packEqualCameras } from "./camera-layout.js";
+import { fitRect, packEqualCameras, mountFKDock } from "./camera-layout.js";
 import { JointIssueCache, motorIssuePresentation, operationHealthSummary } from "./fk-view.js";
 const $ = (id) => document.getElementById(id);
 const text = (id, value) => {
@@ -1845,6 +1845,7 @@ manual = new ManualPanel({
     arrangeCameras();
   },
 });
+mountFKDock($("operations-visuals"), $("manual-fk"), $("fk-dock-divider"));
 policies = new PolicyManagement({ element: $("policies"), client, onError: showError, onNotice: notice });
 loadExample();
 drawHistory();

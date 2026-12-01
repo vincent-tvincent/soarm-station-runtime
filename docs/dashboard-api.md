@@ -241,14 +241,13 @@ resume an earlier operation.
 
 ## Active trajectory in the arm pose view
 
-The **Planned path** line in the Operations pose view samples the native
-controller's admitted joint trajectory using the configured URDF. Joint-only
-trajectories show outstanding target arm poses and offer the FK-derived line
-as an option. Cartesian trajectories can show their admitted path after IK. The hollow
-circle marks its final TCP position. The line follows the active arm even when
-another browser or an API client submitted the operation. Cartesian plans
-appear after IK and trajectory admission. A hold, cancellation or completion
-removes the line.
+The Arm pose panel automatically displays the **Planned path** of an active
+joint or Cartesian trajectory, including one submitted by another browser or
+API client. It computes the gripper path from the admitted joint trajectory
+using forward kinematics. For a Cartesian request, the path appears after IK
+and trajectory admission. The hollow circle marks the final TCP position.
+Joint trajectories also show the outstanding waypoint poses. Hold,
+cancellation and completion clear the path.
 
 `GET /api/manual/{arm}/trajectory` takes `runtime_boot_id`,
 `controller_session`, `operation_id` and `operation_epoch` from that arm's

@@ -711,7 +711,7 @@ small {
 }
 .active-operation {
   border-top: 2px solid #191919;
-  margin-top: 12px;
+  margin-bottom: 12px;
   padding: 10px 0 0;
   display: grid;
   gap: 4px;
@@ -2024,8 +2024,6 @@ kbd {
   border-top: 1px solid var(--line);
   padding-top: 8px;
 }
-.fk-path-key { display:inline-flex; align-items:center; gap:4px; cursor:pointer; }
-.fk-path-key input { margin:0; accent-color:#08726d; }
 .fk-waypoints-key { color:#53616c; }
 .fk-warning-key { color: #805600; }
 .fk-alert-key {
@@ -2237,3 +2235,59 @@ kbd {
 }
 .camera-resolution select { color: #191919; }
 .camera-frame:not(.has-frame) img { visibility: hidden; }
+
+/* Undocked, the original two-column layout and sidebar geometry apply. */
+.operations-visuals { display: contents; }
+.fk-docked > .operations-visuals {
+  display: grid;
+  grid-template-columns: var(--camera-track, minmax(0, 1.2fr)) 14px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+.fk-docked .operator-split { grid-template-rows: minmax(0, 1fr); }
+.fk-docked .operations-visuals > .observation,
+.fk-docked .operations-visuals > .operator-pose { min-width: 0; }
+.fk-docked .observation .section-heading,
+.fk-docked .camera-footnote,
+.fk-docked .operator-pose .panel-subheading { flex-wrap: wrap; }
+.fk-docked .observation .camera-stage { min-height: 0; height: auto; flex: 1; }
+.fk-docked .operator-pose { border-top: 2px solid #191919; }
+.fk-dock-divider {
+  display: grid;
+  place-items: center;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+.fk-dock-divider::after {
+  content: "";
+  width: 2px;
+  height: 100%;
+  background: var(--line);
+}
+.fk-dock-divider:hover::after,
+.fk-dock-divider:focus-visible::after,
+.is-resizing .fk-dock-divider::after { background: var(--accent); }
+.fk-dock-divider:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.operations-visuals.is-resizing { user-select: none; }
+.operator-pose > .panel-subheading {
+  position: relative;
+  padding-inline-end: 48px;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 25px;
+}
+#fk-dock-toggle { position: absolute; inset-inline-end: 0; top: 0; }
+@media (min-width: 720px) and (max-width: 999px) {
+  .fk-docked > .operations-visuals { height: clamp(420px, 65dvh, 600px); }
+}
+@media (max-width: 719px) {
+  .fk-docked > .operations-visuals {
+    height: clamp(590px, 95dvh, 820px);
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: var(--camera-track, minmax(0, 1fr)) 18px minmax(0, 1fr);
+  }
+  .fk-dock-divider { cursor: row-resize; }
+  .fk-dock-divider::after { width: 100%; height: 2px; }
+}

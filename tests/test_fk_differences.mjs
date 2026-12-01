@@ -199,10 +199,10 @@ test('scoped target geometry and segmented encoder trace replace only the manual
   assert.equal(elements.get('.fk-measured-path-key').hidden,false);
   for (const space of ['joint', undefined, 'unsupported']) {
     owner.setTrajectory({...owner.trajectory,path_space:space});
-    assert.equal(byClass('fk-planned-trajectory').length,0);
-    assert.equal(byClass('fk-trajectory-end').length,0);
+    const expectedPaths = space === 'joint' ? 1 : 0;
+    assert.equal(byClass('fk-planned-trajectory').length,expectedPaths);
+    assert.equal(byClass('fk-trajectory-end').length,expectedPaths);
     assert.equal(elements.get('.fk-path-key').hidden,space!=='joint');
-    assert.equal(elements.get('.fk-path-key input').checked,false);
     assert.equal(byClass('fk-measured-path').length,2);
     assert.equal(elements.get('.fk-measured-path-key').hidden,false);
     assert.equal(Number(targetSegment().attributes.x2),owner.project(commanded.tcp.position_m).x);
@@ -217,7 +217,7 @@ test('scoped target geometry and segmented encoder trace replace only the manual
 });
 
 
-test('joint targets retire individually by encoder-confirmed index and the optional FK line is independent',t=>{
+test('the planned joint path remains visible as measured arrivals retire individual target poses',t=>{
   documentFixture(t);
   const p=[.35,.02,.1],geometry={...pose([joint('wrist',p)]),position_m:p,tcp:{position_m:p,frame:'tip'},gripper_percent:40,
     rotation_matrix:[[1,0,0],[0,1,0],[0,0,1]],segments:[{from:'base',to:'wrist',start_m:[0,0,0],end_m:p}]};
@@ -231,23 +231,22 @@ test('joint targets retire individually by encoder-confirmed index and the optio
     measured_segments_m:[[[.19,.02,.11],[.21,.01,.12]]],waypoint_poses:waypoints,reached_waypoint_indices:[]};
   const mark=kind=>owner.svg.children.find(n=>n.attributes.class===kind);
   owner.setTrajectory(plan);
-  assert.equal(mark('fk-planned-trajectory'),undefined);
-  assert.equal(mark('fk-trajectory-end'),undefined);
+  assert.ok(mark('fk-planned-trajectory'));
+  assert.ok(mark('fk-trajectory-end'));
   assert.ok(mark('fk-measured-path'));
   assert.equal(mark('fk-waypoint-targets').attributes['data-indices'],'0,1,2');
   assert.equal((mark('fk-waypoint-targets').attributes.d.match(/M/g)||[]).length,6,'three arm and three gripper-branch subpaths');
-  owner.setPathVisible(true);
-  assert.ok(mark('fk-planned-trajectory'));assert.ok(mark('fk-trajectory-end'));assert.ok(mark('fk-measured-path'));
   owner.setTrajectory({...plan,reached_waypoint_indices:[1]});
   assert.equal(mark('fk-waypoint-targets').attributes['data-indices'],'0,2','schedule alone cannot retire a skipped earlier index');
   assert.ok(mark('fk-planned-trajectory'));
-  owner.setPathVisible(false);assert.equal(mark('fk-planned-trajectory'),undefined);
   owner.setTrajectory({...plan,path_space:'cartesian'});
-  assert.ok(mark('fk-planned-trajectory'),'Cartesian paths default visible separately');
+  assert.ok(mark('fk-planned-trajectory'),'the admitted Cartesian path is visible immediately');
   assert.equal(mark('fk-waypoint-targets'),undefined);
   owner.setTrajectory({...plan,reached_waypoint_indices:[0,1,2]});
   assert.equal(mark('fk-waypoint-targets'),undefined);assert.equal(elements.get('.fk-waypoints-key').hidden,true);
   assert.ok(mark('fk-measured-path'));
+  assert.ok(mark('fk-planned-trajectory'),'the path remains until the operation ends');
   owner.setTrajectory(null);assert.equal(mark('fk-waypoint-targets'),undefined);
+  assert.equal(mark('fk-planned-trajectory'),undefined);assert.equal(mark('fk-trajectory-end'),undefined);
   assert.equal(mark('fk-measured-path'),undefined);assert.equal(elements.get('.fk-path-key').hidden,true);
 });

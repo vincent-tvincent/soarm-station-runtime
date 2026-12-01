@@ -280,3 +280,122 @@ export function packEqualCameras({
   }
   return rects;
 }
+
+// Resize the visual panes within the existing Observation grid track. The
+// Operator panel always uses its original outer-grid track.
+export function mountFKDock(visuals, pose, divider) {
+  const doc = pose.ownerDocument;
+  const home = pose.parentElement;
+  const nextAtHome = pose.nextSibling;
+  const split = home.closest('.operations-workspace');
+  const toggle = doc.createElement('button');
+  toggle.type = 'button';
+  toggle.id = 'fk-dock-toggle';
+  toggle.className = 'text-button';
+  toggle.setAttribute('aria-controls', 'manual-fk');
+  pose.querySelector('.panel-subheading').append(toggle);
+
+  const narrow = doc.defaultView.matchMedia('(max-width: 719px)');
+  // Keep horizontal and vertical choices independent as the screen rotates.
+  const preferred = {vertical: .55, horizontal: .5};
+  let docked = false;
+  let drag = null;
+
+  function metrics() {
+    const stacked = narrow.matches;
+    const orientation = stacked ? 'horizontal' : 'vertical';
+    const axis = stacked ? 'height' : 'width';
+    const space = Math.max(0, visuals.getBoundingClientRect()[axis] - divider.getBoundingClientRect()[axis]);
+    const min = Math.min(stacked ? 220 : 280, Math.floor(space / 2));
+    const max = Math.max(min, space - Math.min(stacked ? 220 : 240, Math.floor(space / 2)));
+    const size = Math.max(min, Math.min(max, Math.round(preferred[orientation] * space)));
+    return {orientation, space, min, max, size};
+  }
+  function reflow() {
+    if (!docked) return;
+    const {orientation, size, min, max} = metrics();
+    visuals.style.setProperty('--camera-track', size + 'px');
+    divider.setAttribute('aria-orientation', orientation);
+    divider.setAttribute('aria-valuemin', String(min));
+    divider.setAttribute('aria-valuemax', String(max));
+    divider.setAttribute('aria-valuenow', String(size));
+    divider.setAttribute('aria-valuetext', `Camera view ${size} pixels ${orientation === 'vertical' ? 'wide' : 'high'}`);
+  }
+  function resize(size) {
+    const {orientation, space, min, max} = metrics();
+    if (!space) return;
+    preferred[orientation] = Math.max(min, Math.min(max, size)) / space;
+    reflow();
+  }
+  function finish(cancelled) {
+    if (!drag) return;
+    const {id, orientation, originalShare} = drag;
+    drag = null;
+    if (cancelled) preferred[orientation] = originalShare;
+    if (divider.hasPointerCapture(id)) divider.releasePointerCapture(id);
+    visuals.classList.remove('is-resizing');
+    reflow();
+  }
+  function updateToggle() {
+    toggle.textContent = docked ? 'Return' : 'Dock';
+    const label = docked ? 'Return arm pose to operator panel' : 'Dock arm pose';
+    toggle.setAttribute('aria-label', label);
+    toggle.setAttribute('aria-pressed', String(docked));
+    toggle.title = label;
+  }
+  updateToggle();
+  toggle.addEventListener('keydown', event => {
+    // Space belongs to this focused button; it is also a global IK preset key.
+    if (event.key === ' ' || event.key === 'Enter') event.stopPropagation();
+  });
+  toggle.addEventListener('click', () => {
+    finish(false);
+    docked = !docked;
+    const parent = docked ? visuals : home;
+    const before = docked ? null : nextAtHome;
+    // A state-preserving DOM move also retains keyboard focus on current browsers.
+    if (typeof parent.moveBefore === 'function') parent.moveBefore(pose, before);
+    else {
+      const focus = doc.activeElement;
+      parent.insertBefore(pose, before);
+      if (focus && pose.contains(focus) && doc.activeElement !== focus) focus.focus({preventScroll:true});
+    }
+    split.classList.toggle('fk-docked', docked);
+    divider.hidden = !docked;
+    if (docked) reflow(); else visuals.style.removeProperty('--camera-track');
+    updateToggle();
+  });
+
+  divider.addEventListener('pointerdown', event => {
+    if (!docked || drag || event.button !== 0 || event.isPrimary === false) return;
+    const {orientation, size} = metrics();
+    const axis = orientation === 'vertical' ? 'clientX' : 'clientY';
+    drag = {id:event.pointerId, axis, start:event[axis], size, orientation, originalShare:preferred[orientation]};
+    event.preventDefault();
+    divider.setPointerCapture(event.pointerId);
+    visuals.classList.add('is-resizing');
+  });
+  divider.addEventListener('pointermove', event => {
+    if (!drag || event.pointerId !== drag.id) return;
+    event.preventDefault();
+    resize(drag.size + event[drag.axis] - drag.start);
+  });
+  for (const type of ['pointerup','pointercancel','lostpointercapture']) {
+    divider.addEventListener(type, event => {
+      if (drag && event.pointerId === drag.id) finish(type !== 'pointerup');
+    });
+  }
+  divider.addEventListener('keydown', event => {
+    if (!docked || event.altKey || event.ctrlKey || event.metaKey) return;
+    const {orientation, size, min, max} = metrics();
+    const arrows = orientation === 'vertical' ? ['ArrowLeft','ArrowRight'] : ['ArrowUp','ArrowDown'];
+    const step = event.shiftKey ? 60 : 20;
+    const sizes = {[arrows[0]]:size-step, [arrows[1]]:size+step, Home:min, End:max};
+    if (!Object.hasOwn(sizes, event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    resize(sizes[event.key]);
+  });
+  narrow.addEventListener('change', () => {finish(true); reflow();});
+  new doc.defaultView.ResizeObserver(reflow).observe(visuals);
+}

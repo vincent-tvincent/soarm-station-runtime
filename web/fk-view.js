@@ -168,9 +168,7 @@ export class FKView {
     this.yaw = -0.68;
     this.pitch = 0.42;
     this.zoom = 1;
-    element.innerHTML = `<div class="panel-subheading"><h3>Arm pose</h3><div class="fk-jacobian" id="ik-mobility" title="Measured arm conditioning: 0 = singular; nearer 1 = more balanced motion."><span>Conditioning</span><strong id="ik-conditioning-value">—</strong><span id="ik-mobility-detail" class="sr-only">Measured pose</span></div><button type="button" class="text-button" data-reset>Reset view</button></div><div class="fk-stage" tabindex="0" aria-label="Arm pose. Drag to orbit, scroll to zoom, double-click to reset."><svg viewBox="0 0 420 300" role="img" aria-label="Measured robot joint positions"></svg><span class="fk-empty">Waiting for measured pose</span></div><div class="fk-legend"><span>— Measured</span><span class="muted fk-target-key">┄ Target</span><label class="fk-path-key" hidden style="color:${TRAJECTORY_COLOR}"><input type="checkbox" aria-label="Show planned path" /> Planned path</label><span class="fk-waypoints-key" hidden>━ Waypoint targets</span><span class="fk-measured-path-key" hidden style="color:${MEASURED_PATH_COLOR}">┄ Measured path</span><span class="fk-warning-key">● Tracking warning</span><span class="fk-alert-key">● Fault / stall</span><span class="fk-difference-key" style="display:inline-flex;align-items:center;gap:4px"><svg width="18" height="10" viewBox="0 0 18 10" aria-hidden="true"><line x1="0" y1="5" x2="18" y2="5" stroke="${DIFFERENCE_COLOR}" stroke-width="1.1" stroke-dasharray="3 4"/></svg>Position difference</span></div><div class="fk-readout"></div><p class="detail-note fk-status">Drag to orbit · scroll to zoom</p>`;
-    const pathToggle = element.querySelector('.fk-path-key input');
-    pathToggle.onchange = () => this.setPathVisible(pathToggle.checked);
+    element.innerHTML = `<div class="panel-subheading"><h3>Arm pose</h3><div class="fk-jacobian" id="ik-mobility" title="Measured arm conditioning: 0 = singular; nearer 1 = more balanced motion."><span>Conditioning</span><strong id="ik-conditioning-value">—</strong><span id="ik-mobility-detail" class="sr-only">Measured pose</span></div><button type="button" class="text-button" data-reset>Reset view</button></div><div class="fk-stage" tabindex="0" aria-label="Arm pose. Drag to orbit, scroll to zoom, double-click to reset."><svg viewBox="0 0 420 300" role="img" aria-label="Measured robot joint positions"></svg><span class="fk-empty">Waiting for measured pose</span></div><div class="fk-legend"><span>— Measured</span><span class="muted fk-target-key">┄ Target</span><span class="fk-path-key" hidden style="color:${TRAJECTORY_COLOR}">━ Planned path</span><span class="fk-waypoints-key" hidden>━ Waypoint targets</span><span class="fk-measured-path-key" hidden style="color:${MEASURED_PATH_COLOR}">┄ Measured path</span><span class="fk-warning-key">● Tracking warning</span><span class="fk-alert-key">● Fault / stall</span><span class="fk-difference-key" style="display:inline-flex;align-items:center;gap:4px"><svg width="18" height="10" viewBox="0 0 18 10" aria-hidden="true"><line x1="0" y1="5" x2="18" y2="5" stroke="${DIFFERENCE_COLOR}" stroke-width="1.1" stroke-dasharray="3 4"/></svg>Position difference</span></div><div class="fk-readout"></div><p class="detail-note fk-status">Drag to orbit · scroll to zoom</p>`;
     this.svg = element.querySelector("svg");
     this.stage = element.querySelector(".fk-stage");
     const reset = () => {
@@ -309,12 +307,6 @@ export class FKView {
       this.svg.append(t);
     }
   }
-  setPathVisible(value) {
-    const space = this.trajectory?.path_space;
-    if (!['joint','cartesian'].includes(space)) return;
-    this.pathVisibility = {...this.pathVisibility, [space]:value === true};
-    this.draw();
-  }
   setTrajectory(plan, suppressDraft = !!plan) {
     if (this.trajectory === plan && this.suppressDraft === suppressDraft) return;
     this.trajectory = plan;
@@ -366,8 +358,7 @@ export class FKView {
       this.trajectory.frame_id === this.geometry.frame_id && this.trajectory.tcp_frame === this.geometry.tcp?.frame
       ? this.trajectory : null;
     const comparisonTarget = this.suppressDraft ? plan?.reference_geometry : this.target;
-    const canPlot = plan && ['joint','cartesian'].includes(plan.path_space);
-    const showPlanned = canPlot && (this.pathVisibility?.[plan.path_space] ?? (plan.path_space === 'cartesian'));
+    const showPlanned = plan && ['joint','cartesian'].includes(plan.path_space);
     const planned = showPlanned ? plan.points_m.map(point => this.project(point)) : [];
     const observed = (plan?.measured_segments_m || []).map(segment => segment.map(point => this.project(point)));
     const reached = new Set(plan?.reached_waypoint_indices);
@@ -423,12 +414,10 @@ export class FKView {
     targetKey.hidden=this.suppressDraft && !comparisonTarget;
     this.element.querySelector('.fk-difference-key').hidden=this.suppressDraft && !comparisonTarget;
     const pathKey = this.element.querySelector('.fk-path-key');
-    pathKey.hidden = !canPlot;
-    const pathToggle = this.element.querySelector('.fk-path-key input');
-    pathToggle.checked = !!showPlanned;
+    pathKey.hidden = !showPlanned;
     pathKey.title = plan?.path_space === 'joint'
-      ? 'Show the gripper path calculated by forward kinematics along the admitted joint trajectory.'
-      : 'Show the gripper path along the admitted Cartesian trajectory.';
+      ? 'Gripper path calculated by forward kinematics along the admitted joint trajectory.'
+      : 'Gripper path along the admitted Cartesian trajectory.';
     const waypointsKey=this.element.querySelector('.fk-waypoints-key');
     waypointsKey.hidden=!remaining.length;
     if (remaining.length) {
