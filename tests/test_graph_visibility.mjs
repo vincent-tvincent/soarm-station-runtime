@@ -27,7 +27,7 @@ function browser(t,{storageError=false}={}) {
   const document={hidden:false,getElementById(id){if(!elements.has(id))elements.set(id,element());return elements.get(id);},
     createElement:element};
   const storage={getItem:key=>saved.get(key)??null,setItem(key,value){if(storageError)throw Error('Storage unavailable');saved.set(key,value);}};
-  for(const [key,value] of Object.entries({document,localStorage:storage})) {
+  for(const [key,value] of Object.entries({document,sessionStorage:storage})) {
     const old=Object.getOwnPropertyDescriptor(globalThis,key);
     Object.defineProperty(globalThis,key,{value,configurable:true,writable:true});
     t.after(()=>{if(old)Object.defineProperty(globalThis,key,old);else delete globalThis[key];});

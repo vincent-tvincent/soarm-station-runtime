@@ -1,4 +1,4 @@
-import { PaneSeparator } from "./camera-layout.js";
+import { getTabView, setTabView, PaneSeparator } from "./camera-layout.js";
 
 // Independent, data-driven ROS graph renderer. No robot names or hardware roles.
 const $ = (id) => document.getElementById(id),
@@ -100,7 +100,7 @@ export class GraphInterfaceResizer {
   constructor({main,canvas,pane,handle,storage,ResizeObserverClass=globalThis.ResizeObserver}) {
     this.main=main;this.canvas=canvas;this.pane=pane;this.handle=handle;
     this.disposed=false;
-    try{this.storage=storage??globalThis.localStorage;}catch{}
+    try{this.storage=storage??globalThis.sessionStorage;}catch{}
     let saved;try{saved=this.storage?.getItem(GRAPH_INTERFACE_PANE.storageKey);}catch{}
     this.preferredHeight=preferredInterfaceHeight(saved);
     for(const [key,value] of Object.entries({role:'separator',tabindex:'0','aria-orientation':'horizontal',
@@ -566,25 +566,38 @@ export function selectGraphView(
   );
   return { entities, edges };
 }
+function validGraphTransform(value) {
+  return value && Number.isFinite(value.x) && Number.isFinite(value.y) &&
+    Number.isFinite(value.k) && value.k > 0;
+}
 export class GraphExplorer {
   constructor({ request, onError }) {
     this.request = request;
     this.onError = onError;
     this.data = null;
-    this.focus = null;
-    this.isolatedId = null;
-    this.scope = "all";
-    this.savedOverview = null;
+    const view = getTabView('graph') || {};
+    this.focus = typeof view.focus === 'string' ? view.focus : null;
+    this.initialized = view.focus === null;
+    this.isolatedId = typeof view.isolatedId === 'string' ? view.isolatedId : null;
+    this.scope = this.isolatedId ? 'focus' : 'all';
+    this.awaitingDiscovery = Boolean(this.focus || this.isolatedId);
+    this.savedOverview = this.isolatedId && validGraphTransform(view.overview) ? view.overview : null;
+    this.pendingViewport = validGraphTransform(view.viewport) &&
+      Number.isFinite(view.viewport.width) && view.viewport.width > 0 &&
+      Number.isFinite(view.viewport.height) && view.viewport.height > 0 ? view.viewport : null;
+    $('graph-search').value = typeof view.search === 'string' ? view.search : '';
+    $('show-infrastructure').checked = view.infrastructure === true;
+    $('graph-exit').hidden = !this.isolatedId;
     this.visible = false;
     this.connected = false;
-    this.interfaceKind = "topics";
+    this.interfaceKind = GRAPH_INTERFACE_KINDS.includes(view.interfaceKind) ? view.interfaceKind : "topics";
     this.transform = { x: 0, y: 0, k: 1 };
     this.annotations = new Map();
     this.lastTopology = "";
     this.pending = false;
     this.disposed = false;
     this.didFit = false;
-    let savedVisibility;try{savedVisibility=localStorage.getItem(GRAPH_INTERFACE_VISIBILITY_KEY);}catch{}
+    let savedVisibility;try{savedVisibility=sessionStorage.getItem(GRAPH_INTERFACE_VISIBILITY_KEY);}catch{}
     this.interfaceVisibility=normalizeInterfaceVisibility(savedVisibility);
     let savedInterval;try{savedInterval=localStorage.getItem('ros-graph-update-ms');}catch{}
     this.updateIntervalMs=normalizeUpdateInterval(savedInterval);
@@ -599,7 +612,10 @@ export class GraphExplorer {
       else this.refresh();
     };
     this.reduceMotion.addEventListener('change',this.motionChanged);
+    this.saveOnLeave = () => this.rememberTabView();
+    window.addEventListener('pagehide', this.saveOnLeave);
     this.visibilityChanged = () => {
+      if (document.hidden) this.rememberTabView();
       this.flowActivity.clear(); this.stopFlow(); this.updateWatchActivity();
       if (!document.hidden && this.visible && this.connected) this.refresh();
     };
@@ -626,6 +642,17 @@ export class GraphExplorer {
     this.resizeObserver = new ResizeObserver(() => this.resizeCanvas());
     this.resizeObserver.observe(this.host);
   }
+  rememberTabView() {
+    // Keep the saved camera until discovery supplies geometry and the canvas has a size.
+    const viewport = this.didFit && this.canvasSize?.width > 0 && this.canvasSize?.height > 0
+      ? {...this.transform, ...this.canvasSize} : this.pendingViewport;
+    setTabView('graph', {
+      focus: this.focus || (this.initialized ? null : undefined),
+      isolatedId: this.isolatedId, overview: this.savedOverview, viewport,
+      interfaceKind: this.interfaceKind, search: $('graph-search').value,
+      infrastructure: $('show-infrastructure').checked,
+    });
+  }
   setConnected(value) {
     if (this.disposed) return;
     this.connected = value;
@@ -637,7 +664,7 @@ export class GraphExplorer {
   setVisible(value) {
     if (this.disposed) return;
     this.visible = value;
-    if (value) requestAnimationFrame(() => {this.interfaceResizer?.reflow();this.fit();});
+    if (value) requestAnimationFrame(() => {this.interfaceResizer?.reflow();this.resizeCanvas();});
     else { this.flowActivity.clear(); this.stopFlow(); }
     this.updateWatchActivity();
   }
@@ -670,9 +697,11 @@ export class GraphExplorer {
     if(!this.data)return;
     const visible=new Set(selectGraphView(this.data,{interfaceVisibility:this.interfaceVisibility,
       showInfrastructure:$('show-infrastructure')?.checked||false}).entities.map(n=>n.id));
-    if(this.focus && !visible.has(this.focus)) {this.focus=null;this.lastClick=null;}
+    if(this.focus && !visible.has(this.focus)) {
+      this.focus=null;this.lastClick=null;this.pendingViewport=null;
+    }
     if(this.scope==='focus' && !visible.has(this.isolatedId)) {
-      this.scope='all';this.isolatedId=null;this.savedOverview=null;this.didFit=false;
+      this.scope='all';this.isolatedId=null;this.savedOverview=null;this.pendingViewport=null;this.didFit=false;
       const exit=$('graph-exit');if(exit)exit.hidden=true;
     }
   }
@@ -681,7 +710,7 @@ export class GraphExplorer {
     const visibility=normalizeInterfaceVisibility(this.interfaceVisibility);
     if(visibility[kind]===value)return false;
     this.interfaceVisibility={...visibility,[kind]:value};
-    try{localStorage.setItem(GRAPH_INTERFACE_VISIBILITY_KEY,JSON.stringify(this.interfaceVisibility));}catch{}
+    try{sessionStorage.setItem(GRAPH_INTERFACE_VISIBILITY_KEY,JSON.stringify(this.interfaceVisibility));}catch{}
     this.syncInterfaceControls();this.reconcileDiagramSelection();this.didFit=false;
     if(render){this.render();this.inspector();}
     return true;
@@ -836,6 +865,7 @@ export class GraphExplorer {
     clearInterval(this.timer); clearInterval(this.watchTimer); this.stopFlow(); this.flowActivity.clear(); void this.liveWatch.dispose();
     document.removeEventListener('visibilitychange',this.visibilityChanged);
     this.reduceMotion.removeEventListener('change',this.motionChanged);
+    window.removeEventListener('pagehide', this.saveOnLeave);
     this.resizeObserver.disconnect();
     this.interfaceResizer?.dispose();
   }
@@ -851,8 +881,12 @@ export class GraphExplorer {
       this.data = data;
       if (this.liveWatch.enabled && this.visible && !document.hidden) this.flowActivity.observe(data,performance.now());
       else this.flowActivity.clear();
-      if (this.focus && !data.entities.has(this.focus)) { this.focus = null; }
-      this.reconcileDiagramSelection();
+      // Discovery can briefly return an empty graph on startup. Wait for actual
+      // entities before reconciling a selection carried over from a reload.
+      if (data.entities.size || !this.awaitingDiscovery) {
+        this.reconcileDiagramSelection();
+        this.awaitingDiscovery = false;
+      }
       if (!this.focus && !this.initialized) {
         const eligible=selectGraphView(data,{interfaceVisibility:this.interfaceVisibility,
           showInfrastructure:$('show-infrastructure')?.checked||false}).entities;
@@ -863,8 +897,8 @@ export class GraphExplorer {
           Math.max(0, (t.publishers?.length || 0) - 2) * 3;
         topics.sort((a, b) => score(b) - score(a));
         this.focus = topics[0]?.id || eligible.find(n=>n.kind==='node')?.id || eligible[0]?.id || null;
-        this.initialized = true;
       }
+      if (this.focus && !this.awaitingDiscovery) this.initialized = true;
       const signature=graphStructureSignature(data);
       if(signature===this.renderedSignature && this.viewKey()===this.renderedViewKey) {
         this.updateMeasurements();
@@ -907,6 +941,7 @@ export class GraphExplorer {
     };
     $("graph-clear").onclick = () => {
       this.focus = null;
+      this.initialized = true;
       this.render();
       this.inspector();
     };
@@ -914,15 +949,20 @@ export class GraphExplorer {
     $("graph-fit").onclick = () => this.fit();
     $("graph-zoom-in").onclick = () => this.zoom(1.25);
     $("graph-zoom-out").onclick = () => this.zoom(0.8);
-    for (const b of document.querySelectorAll("[data-interface]"))
-      b.onclick = () => {
-        this.interfaceKind = b.dataset.interface;
-        document.querySelectorAll("[data-interface]").forEach((x) => {
-          x.classList.toggle("active", x === b);
-          x.setAttribute("aria-selected", String(x === b));
-        });
-        this.list();
-      };
+    const tabs = document.querySelectorAll('[data-interface]');
+    const selectInterfaceTab = () => {
+      for (const tab of tabs) {
+        const active = tab.dataset.interface === this.interfaceKind;
+        tab.classList.toggle('active', active);
+        tab.setAttribute('aria-selected', String(active));
+      }
+    };
+    selectInterfaceTab();
+    for (const tab of tabs) tab.onclick = () => {
+      this.interfaceKind = tab.dataset.interface;
+      selectInterfaceTab();
+      this.list();
+    };
     let drag = null;
     this.svg.addEventListener("pointerdown", (e) => {
       if (e.target.closest(".graph-object")) return;
@@ -1082,6 +1122,7 @@ export class GraphExplorer {
       );
     this.bounds = { width: rightX + nodeWidth + margin, height: height + 64 };
     this.stopFlow();
+    const focusedObject = document.activeElement?.closest('#graph-canvas .graph-object')?.getAttribute('data-object-id');
     this.viewport.replaceChildren();
     const defs = svg("defs");
     this.viewport.append(defs);
@@ -1303,6 +1344,7 @@ export class GraphExplorer {
         }
       };
       this.viewport.append(g);
+      if (n.id === focusedObject) g.focus({preventScroll:true});
     }
     const topology = entities.map((n) => n.id).join("|");
     if (this.lastTopology !== topology) {
@@ -1310,7 +1352,7 @@ export class GraphExplorer {
       this.lastTopology = topology;
     }
     this.applyTransform();
-    if (!this.didFit && this.visible) this.fit();
+    if (!this.didFit && this.visible) this.resizeCanvas();
     this.list();
     this.renderedSignature=graphStructureSignature(this.data);this.renderedViewKey=this.viewKey();
     this.renderLiveStatus();
@@ -1320,11 +1362,24 @@ export class GraphExplorer {
     const width=this.host.clientWidth,height=this.host.clientHeight;
     if(!width || !height)return;
     const previous=this.canvasSize;this.canvasSize={width,height};
+    if (this.pendingViewport && this.bounds && this.data) {
+      const saved = this.pendingViewport;
+      const dx = (width - saved.width) / 2, dy = (height - saved.height) / 2;
+      this.transform = {x:saved.x + dx, y:saved.y + dy, k:saved.k};
+      if (this.savedOverview) this.savedOverview = {...this.savedOverview,
+        x:this.savedOverview.x + dx, y:this.savedOverview.y + dy};
+      this.pendingViewport = null;
+      this.didFit = true;
+      this.applyTransform();
+      return;
+    }
     if(!this.didFit && this.data) {this.fit();return;}
     if(this.didFit && previous?.width>0 && previous?.height>0 &&
       (previous.width!==width || previous.height!==height)) {
-      this.transform={...this.transform,x:this.transform.x+(width-previous.width)/2,
-        y:this.transform.y+(height-previous.height)/2};
+      const dx = (width - previous.width) / 2, dy = (height - previous.height) / 2;
+      this.transform = {...this.transform, x:this.transform.x + dx, y:this.transform.y + dy};
+      if (this.savedOverview) this.savedOverview = {...this.savedOverview,
+        x:this.savedOverview.x + dx, y:this.savedOverview.y + dy};
       this.applyTransform();
     }
   }
@@ -1386,6 +1441,7 @@ export class GraphExplorer {
     $("interface-count").textContent =
       `${rows.length} / ${all.length} ${this.interfaceKind}`;
     const list = $("interface-list");
+    const focusedRow = document.activeElement?.closest('#interface-list .interface-row')?.getAttribute('data-interface-id');
     list.replaceChildren();
     for (const n of rows) {
       const row = html(
@@ -1403,11 +1459,13 @@ export class GraphExplorer {
             : `${n.clients?.length || 0} clients`,
         ),
       );
+      row.setAttribute('data-interface-id', n.id);
       row.lastElementChild.setAttribute('data-interface-rate',n.id);
       row.title = (n.types || []).join(", ");
       row.onclick = () => this.activate(n.id);
       row.ondblclick = () => this.isolate(n.id);
       list.append(row);
+      if (n.id === focusedRow) row.focus({preventScroll:true});
     }
     if (!rows.length)
       list.append(html("div", "empty-state", "No matching interfaces."));

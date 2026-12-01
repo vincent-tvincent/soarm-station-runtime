@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fitRect, packEqualCameras } from "../web/camera-layout.js";
+import { cameraViewPreferences, fitRect, packEqualCameras } from "../web/camera-layout.js";
 
 const close = (actual, expected, label = "value") => {
   assert.ok(
@@ -239,4 +239,15 @@ test("invalid inputs are rejected instead of silently distorting images", () => 
       }),
     RangeError,
   );
+});
+
+test('tab camera preferences restore stable IDs and finite normalized positions', () => {
+  assert.deepEqual(cameraViewPreferences(null), {layout:'equal', primary:'', positions:new Map()});
+  const saved = {layout:'floating', primary:'wrist', positions:{
+    overview:{u:0.3, v:1}, forward:{u:-0.1, v:0.4}, other:null, invalid:{u:'0', v:0.4},
+  }};
+  assert.deepEqual(cameraViewPreferences(saved), {
+    layout:'floating', primary:'wrist', positions:new Map([['overview', {u:0.3, v:1}]]),
+  });
+  assert.deepEqual(cameraViewPreferences({layout:'bogus', primary:6}), cameraViewPreferences(null));
 });

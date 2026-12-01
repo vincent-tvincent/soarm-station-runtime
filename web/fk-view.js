@@ -1,3 +1,5 @@
+import { getTabView, setTabView } from "./camera-layout.js";
+
 // A projected view of configured kinematics, following the original controller's SVG viewer.
 const NS = "http://www.w3.org/2000/svg";
 const DIFFERENCE_COLOR = "#b45b54";
@@ -165,9 +167,11 @@ export class FKView {
     this.issues = this.issueCaches.forArm('');
     this.armId = "";
     this.controllerSession = "";
-    this.yaw = -0.68;
-    this.pitch = 0.42;
-    this.zoom = 1;
+    const view = getTabView('fk-orbit');
+    this.yaw = Number.isFinite(view?.yaw) ? view.yaw : -0.68;
+    this.pitch = Number.isFinite(view?.pitch) && Math.abs(view.pitch) <= 1.25 ? view.pitch : 0.42;
+    this.zoom = Number.isFinite(view?.zoom) && view.zoom >= .5 && view.zoom <= 2.2 ? view.zoom : 1;
+    const saveView = () => setTabView('fk-orbit', {yaw:this.yaw, pitch:this.pitch, zoom:this.zoom});
     element.innerHTML = `<div class="panel-subheading"><h3>Arm pose</h3><div class="fk-jacobian" id="ik-mobility" title="Measured arm conditioning: 0 = singular; nearer 1 = more balanced motion."><span>Conditioning</span><strong id="ik-conditioning-value">—</strong><span id="ik-mobility-detail" class="sr-only">Measured pose</span></div><button type="button" class="text-button" data-reset>Reset view</button></div>
       <div class="fk-viewport">
         <div class="fk-stage" tabindex="0" aria-label="Arm pose. Drag to orbit, scroll to zoom, double-click to reset.">
@@ -182,6 +186,7 @@ export class FKView {
       this.yaw = -0.68;
       this.pitch = 0.42;
       this.zoom = 1;
+      saveView();
       this.draw();
     };
     element.querySelector("[data-reset]").onclick = reset;
@@ -201,7 +206,8 @@ export class FKView {
       this.drag = { x: e.clientX, y: e.clientY };
       this.draw();
     };
-    this.stage.onpointerup = this.stage.onpointercancel = () => {
+    this.stage.onpointerup = this.stage.onpointercancel = this.stage.onlostpointercapture = () => {
+      if (this.drag) saveView();
       this.drag = null;
     };
     this.stage.addEventListener(
@@ -212,6 +218,7 @@ export class FKView {
           0.5,
           Math.min(2.2, this.zoom * Math.exp(-e.deltaY * 0.0012)),
         );
+        saveView();
         this.draw();
       },
       { passive: false },
@@ -237,6 +244,7 @@ export class FKView {
               (e.key === "ArrowDown" ? 0.08 : e.key === "ArrowUp" ? -0.08 : 0),
           ),
         );
+        saveView();
         this.draw();
       }
     };

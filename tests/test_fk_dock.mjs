@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mountFKDock } from '../web/camera-layout.js';
+import { getTabView, mountFKDock } from '../web/camera-layout.js';
+
+import { mockTabStorage } from './fixtures/tab-storage.mjs';
+
+test.beforeEach(mockTabStorage);
 
 class Events {
   listeners = new Map();
@@ -103,4 +107,30 @@ test('stacked mode adjusts camera height and preserves independent wide-screen p
   handle.emit('keydown',{key:'ArrowDown',shiftKey:true});assert.equal(visuals.css.get('--camera-track'),'401px');
   media.matches=false;media.emit('change');
   assert.equal(handle.attributes['aria-valuenow'],'570');
+});
+
+test('a remount restores dock placement and both committed shares across screen sizes', () => {
+  const first = fixture();
+  first.toggle.emit('click');
+  first.handle.emit('keydown', {key:'ArrowRight'});
+  first.media.matches = true;
+  first.media.emit('change');
+  first.handle.emit('keydown', {key:'ArrowDown', shiftKey:true});
+  const saved = getTabView('fk-dock');
+  first.visuals.height = 120;
+  first.resize();
+  assert.deepEqual(getTabView('fk-dock'), saved, 'responsive limits should not rewrite a user choice');
+
+  const restored = fixture();
+  assert.equal(restored.toggle.attributes['aria-pressed'], 'true');
+  assert.equal(restored.pose.parentElement, restored.visuals);
+  assert.equal(restored.visuals.css.get('--camera-track'), '570px');
+  restored.media.matches = true;
+  restored.media.emit('change');
+  assert.equal(restored.visuals.css.get('--camera-track'), '401px');
+  restored.toggle.emit('click');
+  const home = fixture();
+  assert.equal(home.pose.parentElement, home.split);
+  home.toggle.emit('click');
+  assert.equal(home.visuals.css.get('--camera-track'), '570px');
 });

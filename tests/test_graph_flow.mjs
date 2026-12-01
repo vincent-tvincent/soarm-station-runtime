@@ -660,7 +660,10 @@ function schedulerBrowser(t){
     if(['graph-main','graph-interface-pane','graph-interface-resizer'].includes(id))return null;
     if(!elements.has(id))elements.set(id,element());return elements.get(id);},
     createElementNS:()=>element(),addEventListener(){},removeEventListener(){}};
-  for(const [name,value]of Object.entries({document,window:{matchMedia:()=>({matches:false,addEventListener(){},removeEventListener(){}})},
+  const tab = new Map();
+  const window = Object.assign(new EventTarget(), {matchMedia:()=>({matches:false,addEventListener(){},removeEventListener(){}})});
+  for(const [name,value]of Object.entries({document,window,
+    sessionStorage:{getItem:key=>tab.get(key)??null,setItem:(key,value)=>tab.set(key,value)},
     localStorage:{getItem:key=>stored.get(key)??null,setItem:(key,value)=>stored.set(key,value)},
     ResizeObserver:class{observe(){}disconnect(){}},
   })){
@@ -669,7 +672,7 @@ function schedulerBrowser(t){
   }
   t.mock.method(globalThis,'setInterval',(callback,ms)=>{const id=++nextId;intervals.set(id,{callback,ms});return id;});
   t.mock.method(globalThis,'clearInterval',id=>intervals.delete(id));
-  return{document,elements,stored,intervals};
+  return{document,elements,stored,intervals,tab};
 }
 
 test('10s display polling keeps independent2s lease heartbeats and changing interval replaces only display timer',async t=>{
@@ -694,4 +697,50 @@ test('10s display polling keeps independent2s lease heartbeats and changing inte
   assert.deepEqual(calls.filter(c=>c.body.operation==='renew').map(c=>c.at),[4000,8000,12000,16000,20000]);
   owner.dispose();await owner.liveWatch.sync();assert.equal(browser.intervals.size,0);
   assert.equal(calls.at(-1).body.operation,'release');
+});
+
+test('reloading retains graph focus, isolation, filters and zoom until the tab closes', t => {
+  const {document,tab} = schedulerBrowser(t);
+  class View extends GraphExplorer { bind() {} }
+  const create = () => new View({request:() => assert.fail('restoring the graph made a request'),onError:assert.fail});
+  const first = create();
+  first.focus = 'node-1';
+  first.isolatedId = 'node-1';
+  first.scope = 'focus';
+  first.interfaceKind = 'services';
+  first.savedOverview = {x:3,y:5,k:.6};
+  first.transform = {x:-120,y:30,k:2};
+  first.didFit = true;
+  document.getElementById('graph-search').value = 'cameras';
+  document.getElementById('show-infrastructure').checked = true;
+  window.dispatchEvent(new Event('pagehide'));
+  first.dispose();
+
+  const restored = create();
+  assert.equal(restored.focus, 'node-1');
+  assert.equal(restored.scope, 'focus');
+  assert.equal(restored.interfaceKind, 'services');
+  assert.equal(document.getElementById('graph-search').value,'cameras');
+  assert.equal(document.getElementById('show-infrastructure').checked,true);
+  // An initially hidden graph can be saved and restored again before discovery.
+  window.dispatchEvent(new Event('pagehide'));
+  restored.dispose();
+  const measured = create();
+  measured.bounds = {width:900,height:400};
+  measured.data = {};
+  measured.host.clientWidth += 100;
+  measured.resizeCanvas();
+  assert.deepEqual(measured.transform,{x:-70,y:30,k:2});
+  assert.deepEqual(measured.savedOverview,{x:53,y:5,k:.6});
+  assert.equal(measured.pendingViewport,null);
+  measured.dispose();
+
+  tab.clear();
+  const fresh = create();
+  assert.equal(fresh.focus,null);
+  assert.equal(fresh.scope,'all');
+  assert.equal(fresh.interfaceKind,'topics');
+  assert.equal(document.getElementById('graph-search').value,'');
+  assert.equal(document.getElementById('show-infrastructure').checked,false);
+  fresh.dispose();
 });

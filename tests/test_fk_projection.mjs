@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { FKView } from '../web/fk-view.js';
+import { mockTabStorage } from './fixtures/tab-storage.mjs';
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-10,`${a} != ${b}`);
 const dot=(a,b)=>a.reduce((sum,x,i)=>sum+x*b[i],0);
 const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
@@ -35,4 +36,34 @@ test('jaw opening in the independently checked measured pose projects to the rig
  const opening=[-.07010665298798521,-.0737071775637233,.03150215749636414];
  const {project}=basis(-.68,.42);
  assert.ok(project(opening).x>project([0,0,0]).x);
+});
+
+test('orbit, zoom and Reset view survive remounts within one tab', t => {
+  mockTabStorage(t);
+  function mount() {
+    const stage = new EventTarget();
+    stage.setPointerCapture = () => {};
+    const reset = {};
+    const view = new FKView({querySelector: selector => {
+      if (selector === '.fk-stage') return stage;
+      if (selector === '[data-reset]') return reset;
+      return {};
+    }});
+    view.draw = () => {};
+    return {stage, reset, view};
+  }
+  const {stage, view} = mount();
+  stage.onpointerdown({button:0, pointerId:1, clientX:40, clientY:50});
+  stage.onpointermove({clientX:100, clientY:54});
+  stage.onpointerup();
+  stage.onkeydown({key:'ArrowUp', preventDefault(){}, stopPropagation(){}});
+  const wheel = new Event('wheel');
+  wheel.deltaY = -50;
+  stage.dispatchEvent(wheel);
+  assert.ok(view.zoom > 1);
+  const restored = mount();
+  for (const field of ['yaw', 'pitch', 'zoom']) assert.equal(restored.view[field], view[field]);
+  restored.reset.onclick();
+  const {view:home} = mount();
+  assert.deepEqual([home.yaw, home.pitch, home.zoom], [-.68, .42, 1]);
 });

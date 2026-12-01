@@ -12,7 +12,7 @@ import { StationClient } from "./transport.js";
 import { GraphExplorer } from "./graph.js";
 import { ManualPanel } from "./manual-panel.js";
 import { PolicyManagement } from "./policy-management.js";
-import { fitRect, packEqualCameras, mountFKDock } from "./camera-layout.js";
+import { CAMERA_LAYOUTS, cameraViewPreferences, fitRect, getTabView, mountFKDock, packEqualCameras, setTabView } from "./camera-layout.js";
 import { JointIssueCache, motorIssuePresentation, operationHealthSummary } from "./fk-view.js";
 const $ = (id) => document.getElementById(id);
 const text = (id, value) => {
@@ -124,16 +124,15 @@ export function validateJointPositions(positions,joints) {
   if(names.size!==Object.keys(positions).length)throw Error('Provide the full configured joint-name set.');
   return positions;
 }
+const cameraView = cameraViewPreferences(getTabView('cameras'));
 let snapshot = {},
   resources = {},
   selectedArm = "",
   selectedMotor = "",
   activeTab = "status",
-  cameraLayout = "equal",
   primaryCamera = "",
   cameraIds = [],
   cameraFrames = new Map(),
-  pipPositions = new Map(),
   manual,
   noticeTimer,
   graph,
@@ -143,6 +142,7 @@ let snapshot = {},
   torquePending = false,
   operation = null,
   historyRows = [];
+let preferredArm = getTabView("arm");
 const motorIssueCache = new JointIssueCache();
 let payloadView = "blocks",
   payloadDraft = null,
@@ -315,6 +315,60 @@ async function connectStation() {
 }
 $("disconnect").onclick = () =>
   connected ? safely(() => client.disconnect()) : connectStation();
+// Only remember stable UI identities. A restored focus never clicks a control or
+// copies a field value, and late telemetry must not steal focus from the user.
+function rememberDashboardFocus() {
+  const attributes = ["data-page", "data-layout", "data-payload-view", "data-interface",
+    "data-camera-id", "data-motor", "data-object-id", "data-interface-id", "data-reset", "data-view"];
+  let saved = getTabView("keyboard-focus");
+  function identify(element) {
+    const page = element.closest("main.page")?.id || element.dataset.page || null;
+    if (element.id) return {page, kind:"id", value:element.id};
+    if (element.matches(".fk-stage")) return {page, kind:"stage"};
+    for (const kind of attributes) {
+      if (element.hasAttribute(kind))
+        return {page, kind, value:element.getAttribute(kind), ...(kind === "data-motor" ? {arm:selectedArm} : {})};
+    }
+    return null;
+  }
+  const onFocus = event => {
+    const next = identify(event.target);
+    if (JSON.stringify(next) !== JSON.stringify(saved)) setTabView("keyboard-focus", next);
+    saved = next;
+  };
+  document.addEventListener("focusin", onFocus);
+  if (!saved || (saved.page && saved.page !== currentPage)) return;
+  const {kind, value, arm} = saved;
+  const selector = kind === "stage" ? ".fk-stage" : attributes.includes(kind) && typeof value === "string"
+    ? `[${kind}="${CSS.escape(value)}"]` : null;
+  if (!selector && !(kind === "id" && typeof value === "string")) return;
+  const listeners = new AbortController();
+  const cancel = () => {
+    listeners.abort();
+    restorePanelFocus = null;
+  };
+  for (const name of ["focusin", "pointerdown", "keydown"])
+    document.addEventListener(name, cancel, {capture:true, signal:listeners.signal});
+  let navigationReady = false;
+  restorePanelFocus = () => {
+    if (!navigationReady) return;
+    if (document.activeElement && document.activeElement !== document.body) return cancel();
+    if (arm && arm !== selectedArm) return;
+    const target = selector ? document.querySelector(selector) : $(value);
+    if (target && !target.matches(":disabled") && target.getClientRects().length) {
+      cancel();
+      target.focus({preventScroll:true});
+    }
+  };
+  // Browsers perform their own focus reset when a full navigation finishes.
+  const afterNavigation = () => requestAnimationFrame(() => {
+    navigationReady = true;
+    restorePanelFocus?.();
+  });
+  if (document.readyState === "complete") afterNavigation();
+  else window.addEventListener("pageshow", afterNavigation, {once:true, signal:listeners.signal});
+}
+let restorePanelFocus = null;
 let currentPage = "operations", changingPage = false;
 async function setPage(value, { fromHash = false, initial = false } = {}) {
   const page = ["operations", "graph", "policies"].includes(value) ? value : "operations";
@@ -338,13 +392,15 @@ async function setPage(value, { fromHash = false, initial = false } = {}) {
   $("policies").hidden = page !== "policies";
   text("page-title", page === "graph" ? "ROS graph" : page === "policies" ? "Policy management" : "Robot operations");
   text("page-series", page === "graph" ? "OBSERVABILITY" : page === "policies" ? "POLICY MANAGEMENT" : "CONTROL");
-  manual?.setVisible(page === "operations" && activeTab === "manual", page === "operations");
+  syncManualVisibility();
   graph?.setVisible(page === "graph");
   policies?.setVisible(page === "policies");
   if (page === "graph" && connected) graph.refresh();
   currentPage = page;
+  setTabView("page", page);
   syncCameraStreams();
-  if (!fromHash && location.hash !== "#" + page) history.pushState(null, "", "#" + page);
+  if (initial && !location.hash && page !== "operations") history.replaceState(null, "", "#" + page);
+  else if (!fromHash && location.hash !== "#" + page) history.pushState(null, "", "#" + page);
   return true;
   } finally { changingPage = false; }
 }
@@ -353,26 +409,30 @@ for (const item of document.querySelectorAll("[data-page]"))
     void safely(() => setPage(item.dataset.page));
   };
 window.addEventListener("hashchange", () => void safely(() => setPage(location.hash.slice(1), { fromHash: true })));
-for (const tab of document.querySelectorAll("[data-tab]"))
+function selectOperatorTab(name) {
+  activeTab = ["status", "manual", "payload"].includes(name) ? name : "status";
+  for (const tab of document.querySelectorAll("[data-tab]")) {
+    const selected = tab.dataset.tab === activeTab;
+    tab.classList.toggle("active", selected);
+    tab.setAttribute("aria-selected", String(selected));
+    $("panel-" + tab.dataset.tab).hidden = !selected;
+  }
+  $("operator-control-actions").hidden = activeTab !== "manual";
+}
+function syncManualVisibility() {
+  const visible = $("app").dataset.view === "operations";
+  manual?.setVisible(visible && activeTab === "manual", visible);
+}
+for (const tab of document.querySelectorAll("[data-tab]")) {
   tab.onclick = () => {
-    activeTab = tab.dataset.tab;
-    document.querySelectorAll("[data-tab]").forEach((b) => {
-      b.classList.toggle("active", b === tab);
-      b.setAttribute("aria-selected", String(b === tab));
-    });
-    for (const n of ["status", "manual", "payload"])
-      $("panel-" + n).hidden = n !== activeTab;
-    $("operator-control-actions").hidden = activeTab !== "manual";
-    manual?.setVisible(
-      activeTab === "manual" && $("app").dataset.view === "operations",
-      $("app").dataset.view === "operations",
-    );
+    selectOperatorTab(tab.dataset.tab);
+    syncManualVisibility();
+    setTabView("operator-tab", activeTab);
   };
+}
 $("arm-select").onchange = () => {
-  selectedArm = $("arm-select").value;
-  selectedMotor = "";
-
-  loadExample();
+  preferredArm = $("arm-select").value;
+  setTabView("arm", preferredArm);
   renderState(snapshot);
 };
 $("enable-control").onclick = () =>
@@ -427,11 +487,13 @@ function renderState(state) {
     );
     $("arm-select").dataset.ids = JSON.stringify(arms);
   }
-  const next = activeArm || (arms.includes(current) ? current : (arms[0] || ""));
+  const displayedArm = [preferredArm, current].find(id => arms.includes(id));
+  const next = activeArm || displayedArm || arms[0] || "";
   $("arm-select").value = next;
   if (selectedArm !== next) {
     selectedArm = next;
-    selectedMotor = "";
+    const motor = next && getTabView("motor." + next);
+    selectedMotor = typeof motor === "string" ? motor : "";
     loadExample();
   }
   const a = armState();
@@ -498,6 +560,7 @@ function renderState(state) {
     text("operation-detail", a.fault || "Permission is separate from torque.");
   }
   updateControls();
+  restorePanelFocus?.();
 }
 function eventLabel(e) {
   return [
@@ -582,7 +645,10 @@ function renderMotors() {
   $("motor-source").title = motorRecord?.error || "";
   const hasCurrent = motors.some((m) => Number.isFinite(m.current_a));
   $("current-heading").hidden = !hasCurrent;
-  $("motor-rows").innerHTML = motors.length
+  const rows = $("motor-rows");
+  const focusedMotor = rows.dataset.arm === selectedArm ? document.activeElement?.closest("#motor-rows [data-motor]")?.dataset.motor : null;
+  rows.dataset.arm = selectedArm;
+  rows.innerHTML = motors.length
     ? motors
         .map((m, i) => {
           const name =
@@ -609,9 +675,11 @@ function renderMotors() {
         })
         .join("")
     : '<tr><td colspan="5" class="muted">Select an arm to inspect its motors.</td></tr>';
-  for (const row of $("motor-rows").querySelectorAll("[data-motor]")) {
+  for (const row of rows.querySelectorAll("[data-motor]")) {
+    if (row.dataset.motor === focusedMotor) row.focus({preventScroll:true});
     const select = () => {
       selectedMotor = row.dataset.motor;
+      setTabView("motor." + selectedArm, selectedMotor);
       renderMotors();
     };
     row.onclick = select;
@@ -1286,7 +1354,10 @@ function addPayloadStep() {
   changeBlock((draft) => addStep(draft, seed), true, info.rows.length);
 }
 for (const tab of document.querySelectorAll("[data-payload-view]"))
-  tab.onclick = () => choosePayloadView(tab.dataset.payloadView);
+  tab.onclick = () => {
+    choosePayloadView(tab.dataset.payloadView);
+    setTabView("payload-view", payloadView);
+  };
 $("payload-editor").oninput = () => {
   payloadDraft = openDraft(payloadContext(), $("payload-editor").value);
   text("validation-message", payloadDraft.error?.message || "");
@@ -1361,10 +1432,10 @@ function updateCameras(ids) {
     if (!ids.includes(id)) {
       client.closeCamera(id);
       cameraFrames.delete(id);
-      pipPositions.delete(id);
     }
   cameraIds = ids;
-  if (!ids.includes(primaryCamera)) primaryCamera = ids[0] || "";
+  if (ids.includes(cameraView.primary)) primaryCamera = cameraView.primary;
+  else if (!ids.includes(primaryCamera)) primaryCamera = ids[0] || "";
   for (const id of ids) {
     if (cameraFrames.has(id)) continue;
     const config = (resources.cameras || []).find((c) => c.id === id) || {};
@@ -1417,8 +1488,7 @@ function updateCameras(ids) {
     };
     const promote = () => {
       if (performance.now() < item.suppressClickUntil) return;
-      primaryCamera = id;
-      arrangeCameras();
+      chooseCameraView(cameraView.layout, id);
     };
     fig.onclick = promote;
     fig.onkeydown = (e) => {
@@ -1426,7 +1496,7 @@ function updateCameras(ids) {
         e.preventDefault();
         promote();
       } else if (
-        cameraLayout === "floating" &&
+        cameraView.layout === "floating" &&
         id !== primaryCamera &&
         ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)
       ) {
@@ -1439,11 +1509,12 @@ function updateCameras(ids) {
           r.x + (e.key === "ArrowRight" ? 12 : e.key === "ArrowLeft" ? -12 : 0),
           r.y + (e.key === "ArrowDown" ? 12 : e.key === "ArrowUp" ? -12 : 0),
         );
+        saveCameraView();
       }
     };
     let drag = null;
     fig.onpointerdown = (e) => {
-      if (cameraLayout !== "floating" || id === primaryCamera || e.button !== 0)
+      if (cameraView.layout !== "floating" || id === primaryCamera || e.button !== 0)
         return;
       const r = item.layout;
       if (!r) return;
@@ -1468,7 +1539,10 @@ function updateCameras(ids) {
     };
     const finishDrag = (e) => {
       if (!drag) return;
-      if (drag.moved) item.suppressClickUntil = performance.now() + 350;
+      if (drag.moved) {
+        item.suppressClickUntil = performance.now() + 350;
+        saveCameraView();
+      }
       drag = null;
       fig.classList.remove("dragging");
       if (fig.hasPointerCapture(e.pointerId))
@@ -1540,17 +1614,23 @@ function movePip(id, x, y) {
   x = Math.max(b.x, Math.min(maxX, x));
   y = Math.max(b.y, Math.min(maxY, y));
   placeCamera(id, { ...r, x, y });
-  pipPositions.set(id, {
+  cameraView.positions.set(id, {
     u: (x - b.x) / Math.max(1, maxX - b.x),
     v: (y - b.y) / Math.max(1, maxY - b.y),
   });
 }
 function arrangeCameras() {
+  for (const button of document.querySelectorAll('[data-layout]')) {
+    const active = button.dataset.layout === cameraView.layout;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+  }
   const stage = $("camera-stage");
   stage.className =
     "camera-stage layout-" +
-    cameraLayout +
+    cameraView.layout +
     (cameraIds.length === 1 ? " single-camera" : "");
+  const focused = stage.contains(document.activeElement) ? document.activeElement : null;
   stage.replaceChildren();
   const dock = document.createElement("div");
   dock.className = "camera-dock";
@@ -1560,18 +1640,19 @@ function arrangeCameras() {
     item.fig.classList.toggle("primary-frame", id === primaryCamera);
     item.fig.classList.toggle(
       "floating-frame",
-      cameraLayout === "floating" && id !== primaryCamera,
+      cameraView.layout === "floating" && id !== primaryCamera,
     );
     item.fig.setAttribute("aria-pressed", String(id === primaryCamera));
     item.fig.title =
-      cameraLayout === "floating" && id !== primaryCamera
+      cameraView.layout === "floating" && id !== primaryCamera
         ? "Drag to reposition · click to make primary · arrow keys to move"
         : "Click to make primary";
-    if (cameraLayout === "primary" && id !== primaryCamera)
+    if (cameraView.layout === "primary" && id !== primaryCamera)
       dock.append(item.fig);
     else stage.append(item.fig);
   }
   if (dock.children.length) stage.append(dock);
+  if (focused && stage.contains(focused) && focused !== document.activeElement) focused.focus({preventScroll:true});
   if (!cameraIds.length) {
     const empty = document.createElement("div");
     empty.className = "empty-state";
@@ -1583,7 +1664,7 @@ function arrangeCameras() {
     cameraIds.length +
       " camera" +
       (cameraIds.length === 1 ? "" : "s") +
-      (cameraLayout === "floating"
+      (cameraView.layout === "floating"
         ? " · drag to position · click to promote"
         : " · click a view to promote"),
   );
@@ -1596,7 +1677,7 @@ function layoutCameraFrames() {
     gap = 10,
     captionHeight = 26;
   if (!width || !height || !cameraIds.length) return;
-  if (cameraLayout === "equal") {
+  if (cameraView.layout === "equal") {
     const rects = packEqualCameras({
       width,
       height,
@@ -1608,7 +1689,7 @@ function layoutCameraFrames() {
     return;
   }
   const supplements = cameraIds.filter((id) => id !== primaryCamera);
-  if (cameraLayout === "primary" && supplements.length) {
+  if (cameraView.layout === "primary" && supplements.length) {
     const dockHeight = Math.min(132, Math.max(88, height * 0.22));
     const image = fitRect(
       width,
@@ -1686,7 +1767,7 @@ function layoutCameraFrames() {
       y = Math.max(bounds.y, cursorY - h);
     cursorY = y - 8;
     maxColumnWidth = Math.max(maxColumnWidth, w);
-    const saved = pipPositions.get(id),
+    const saved = cameraView.positions.get(id),
       item = cameraFrames.get(id);
     item.dragBounds = bounds;
     placeCamera(id, {
@@ -1699,14 +1780,24 @@ function layoutCameraFrames() {
   }
 }
 
-for (const button of document.querySelectorAll("[data-layout]"))
-  button.onclick = () => {
-    cameraLayout = button.dataset.layout;
-    document
-      .querySelectorAll("[data-layout]")
-      .forEach((b) => b.classList.toggle("active", b === button));
-    arrangeCameras();
-  };
+function saveCameraView() {
+  setTabView('cameras', {...cameraView, positions:Object.fromEntries(cameraView.positions)});
+}
+
+function chooseCameraView(layout, primary) {
+  cameraView.layout = layout;
+  if (primary !== undefined) {
+    cameraView.primary = primary;
+    primaryCamera = primary;
+  }
+  saveCameraView();
+  arrangeCameras();
+}
+
+for (const button of document.querySelectorAll("[data-layout]")) {
+  button.onclick = () => chooseCameraView(button.dataset.layout);
+}
+arrangeCameras();
 $("camera-fullscreen").onclick = () =>
   safely(async () => {
     if (document.fullscreenElement) await document.exitFullscreen();
@@ -1715,8 +1806,15 @@ $("camera-fullscreen").onclick = () =>
 document.addEventListener("fullscreenchange", () =>
   text("camera-fullscreen", document.fullscreenElement ? "Exit" : "Expand"),
 );
+function showEventLog(open) {
+  $("event-log").hidden = !open;
+  $("events-toggle").setAttribute("aria-expanded", String(open));
+}
+showEventLog(getTabView("event-log-open") === true);
 $("events-toggle").onclick = () => {
-  $("event-log").hidden = !$("event-log").hidden;
+  const open = $("event-log").hidden;
+  showEventLog(open);
+  setTabView("event-log-open", open);
 };
 $("load-history").onclick = () =>
   safely(async () => {
@@ -1833,16 +1931,11 @@ manual = new ManualPanel({
   },
   onCameraCycle: () => {
     if (!cameraIds.length) return;
-    primaryCamera = cameraIds[(cameraIds.indexOf(primaryCamera) + 1) % cameraIds.length];
-    if (cameraLayout === 'equal') cameraLayout = 'primary';
-    document.querySelectorAll('[data-layout]').forEach(button => button.classList.toggle('active',button.dataset.layout === cameraLayout));
-    arrangeCameras();
+    const next = cameraIds[(cameraIds.indexOf(primaryCamera) + 1) % cameraIds.length];
+    chooseCameraView(cameraView.layout === 'equal' ? 'primary' : cameraView.layout, next);
   },
   onCameraLayout: () => {
-    const layouts = ['equal','primary','floating'];
-    cameraLayout = layouts[(layouts.indexOf(cameraLayout) + 1) % layouts.length];
-    document.querySelectorAll('[data-layout]').forEach(button => button.classList.toggle('active',button.dataset.layout === cameraLayout));
-    arrangeCameras();
+    chooseCameraView(CAMERA_LAYOUTS[(CAMERA_LAYOUTS.indexOf(cameraView.layout) + 1) % CAMERA_LAYOUTS.length]);
   },
 });
 mountFKDock($("operations-visuals"), $("manual-fk"), $("fk-dock-divider"));
@@ -1850,7 +1943,10 @@ policies = new PolicyManagement({ element: $("policies"), client, onError: showE
 loadExample();
 drawHistory();
 
-void safely(() => setPage(location.hash.slice(1), { fromHash: true, initial: true }));
+selectOperatorTab(getTabView("operator-tab"));
+if (getTabView("payload-view") === "json") choosePayloadView("json");
+void safely(() => setPage(location.hash.slice(1) || getTabView("page"), { fromHash: true, initial: true }));
+rememberDashboardFocus();
 
 // The station is already reached through the owner's private connection.
 void connectStation();

@@ -1,7 +1,9 @@
+import { getTabView, setTabView } from "./camera-layout.js";
 import { ProfileDraft } from './policy-draft.js';
 import { stringify } from './yaml-vendor.js';
 import { PolicyAPI } from './policy-api.js';
 
+const policyTab = view => ['models', 'uploads', 'sources', 'run'].includes(view) ? view : 'profiles';
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const clone = value => JSON.parse(JSON.stringify(value));
 const bytes = n => !Number.isFinite(n) ? '—' : n >= 1e9 ? `${(n/1e9).toFixed(2)} GB` : n >= 1e6 ? `${(n/1e6).toFixed(1)} MB` : `${Math.ceil(n/1024)} KB`;
@@ -44,7 +46,7 @@ const remoteInputModel = (descriptor, resolved) => {
 export class PolicyManagement {
   constructor({element, client, api = new PolicyAPI(), onError=()=>{}, onNotice=()=>{}}) {
     this.element=element; this.client=client; this.api=api; this.onError=onError; this.onNotice=onNotice;
-    this.visible=false; this.view='profiles'; this.connected=false; this.resources={}; this.robotState={};
+    this.visible=false; this.view=policyTab(getTabView('policy-tab')); this.connected=false; this.resources={}; this.robotState={};
     this.profiles=[]; this.models=[]; this.modelCache=new Map(); this.sources={roots:[]}; this.runtime={}; this.uploads=[];
     this.loaded=false; this.loading=false; this.mutating=false; this.error=''; this.info='';
     this.draft=null; this.editorTab='form'; this.editorError=''; this.validation=null; this.conflictRemote=null;
@@ -322,11 +324,15 @@ export class PolicyManagement {
     this.editorTab='form';this.invalidateValidation();this.validation=profile.validation||null;
     this.conflictRemote=null;this.editorError='';this.picker=false;if(profile.validation?.resolved_model)this.rememberModels([profile.validation.resolved_model]);
   }
+  selectView(view) {
+    this.view = view;
+    setTabView('policy-tab', policyTab(view));
+  }
   async navigate(view,{guard=true}={}){
     const version=++this.navigationVersion;
     if(view!==this.view&&guard&&!await this.beforeLeave())return false;
     if(version!==this.navigationVersion)return false;
-    this.view=view;if(view!=='models')this.picker=false;this.error='';this.info='';this.render();return true;
+    this.selectView(view);if(view!=='models')this.picker=false;this.error='';this.info='';this.render();return true;
   }
   async openProfile(id){
     const version=++this.navigationVersion;
@@ -334,7 +340,7 @@ export class PolicyManagement {
     const token=this.draftToken(),importVersion=this.importVersion;
     const p=await this.api.profile(id);
     if(version!==this.navigationVersion||this.draft!==token.draft||this.draft?.editVersion!==token.editVersion||importVersion!==this.importVersion)return false;
-    this.installDraft(p);this.view='editor';this.render();return true;
+    this.installDraft(p);this.selectView('editor');this.render();return true;
   }
   async newProfile(model=null){
     const version=++this.navigationVersion;
@@ -342,7 +348,7 @@ export class PolicyManagement {
     const id=`profile_${crypto.randomUUID().slice(0,8)}`;
     const cameras=Object.fromEntries((model?.camera_inputs||[]).filter(s=>!s.masked).map(s=>[s.key,'']));
     const v={schema_version:1,id,name:'New policy profile',execution:{kind:'local',device:'cpu'},model:model?{source_id:model.source_id,relative_path:model.relative_path,artifact_revision:model.artifact_revision}:{source_id:'',relative_path:'',artifact_revision:''},bindings:{arm:'',cameras},extensions:{}};
-    this.installDraft({id,text:stringify(v),revision:null});this.view='editor';this.render();return true;
+    this.installDraft({id,text:stringify(v),revision:null});this.selectView('editor');this.render();return true;
   }
   setField(path,value){try{this.draft.setField(path,value);const key=Array.isArray(path)?path[0]:path;this.invalidateValidation({preserveInspection:key==='bindings'||key==='name'});this.editorError='';this.updateDraftIndicators();return true;}catch(e){this.editorError=message(e);this.show(this.editorError,true);return false;}}
   updateDraftIndicators(){
@@ -555,7 +561,7 @@ export class PolicyManagement {
   async reloadSources(){const result=await this.api.reloadSources();this.trackScan(result);this.show(result.message||'Source configuration reloaded; changed-source scan started.');await this.refreshCatalog();this.schedulePoll();}
   async chooseModel(){
     const token=this.draftToken();if(!token.draft)return false;
-    this.picker=true;this.selectedModel=this.modelFor(this.value())?.id||null;this.view='models';this.search='';
+    this.picker=true;this.selectedModel=this.modelFor(this.value())?.id||null;this.selectView('models');this.search='';
     const version=++this.catalogVersion,models=await this.api.models();
     if(!this.currentDraft(token)||this.view!=='models'||!this.picker||version!==this.catalogVersion)return false;
     this.models=models;this.rememberModels(models);this.render();return true;
@@ -590,7 +596,7 @@ export class PolicyManagement {
       if(input.masked)next.deleteField(['bindings','cameras',input.key]);
       else if(next.getField(['bindings','cameras',input.key])===undefined)next.setField(['bindings','cameras',input.key],'');
     }
-    draft.setRaw(next.text);this.invalidateValidation();this.editorError='';this.picker=false;this.view='editor';this.editorTab='form';this.render();return true;
+    draft.setRaw(next.text);this.invalidateValidation();this.editorError='';this.picker=false;this.selectView('editor');this.editorTab='form';this.render();return true;
   }
   setImportText(text,{filename}={}){
     this.importText=text;this.importDirty=Boolean(text);this.importVersion+=1;this.importResult=null;this.importPreviewSnapshot=null;
@@ -625,7 +631,7 @@ export class PolicyManagement {
       this.show(`Imported ${result.id}. No model was applied.${current?'':' Your newer import draft was retained.'}`);return true;
     }finally{this.mutating=false;}
   }
-  render(){const labels={profiles:'Profiles',editor:'Edit profile',models:this.picker?'Choose model':'Model library',import:'Import profile',uploads:'Model uploads',sources:'Model sources',run:'Policy execution'};this.q('[data-title]').textContent=labels[this.view];this.root.querySelectorAll('.pm-nav [data-view]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.view===(['editor','import'].includes(this.view)?'profiles':this.view))));this.renderActive();this.renderContent();this.show(this.error||this.info,Boolean(this.error));}
+  render(){const labels={profiles:'Profiles',editor:'Edit profile',models:this.picker?'Choose model':'Model library',import:'Import profile',uploads:'Model uploads',sources:'Model sources',run:'Policy execution'};this.q('[data-title]').textContent=labels[this.view];this.root.querySelectorAll('.pm-nav [data-view]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.view===policyTab(this.view))));this.renderActive();this.renderContent();this.show(this.error||this.info,Boolean(this.error));}
   renderActive(){const a=this.displayedApplied(),op=this.client.currentOperation,pending=this.pendingForDisplay();const html=`<span class="eyebrow">Applied profile</span><div class="summary"><strong>${escape(a?.name||a?.id||'No managed profile applied')}</strong><div class="meta">${a?escape(a.state||'Unknown')+' · '+escape(a.execution||''):'Choose a saved profile to prepare its model.'}${op&&!terminal(op)?' · operation '+escape(op.state):''}</div>${pending?`<div class="pending">${pending.state==='after_current'?'After current operation':'Preparing'}: ${escape(pending.name||pending.id)}</div>`:''}</div><button data-view="run">Run policy</button>`;const active=this.q('[data-active]');if(this.lastActiveHTML!==html){active.innerHTML=html;this.lastActiveHTML=html;}}
   captureFocus(){const el=document.activeElement;if(!el||!this.root.contains(el))return null;const attributes=['data-raw','data-import-text','data-search','data-field','data-instruction','data-run-duration','data-upload-name','data-import-id'];const attr=attributes.find(a=>el.hasAttribute(a));if(!attr)return null;const value=el.getAttribute(attr);return {selector:value?`[${attr}="${CSS.escape(value)}"]`:`[${attr}]`,start:el.selectionStart,end:el.selectionEnd,scroll:el.scrollTop};}
   restoreFocus(saved){if(!saved)return;const el=this.q(saved.selector);if(!el)return;el.focus({preventScroll:true});if(typeof saved.start==='number'){try{el.setSelectionRange(saved.start,saved.end);}catch{}}el.scrollTop=saved.scroll||0;}
@@ -707,7 +713,7 @@ export class PolicyManagement {
     if(b.dataset.editorTab){if(b.dataset.editorTab==='form'&&this.draft.parse().error){this.editorError=this.draft.parse().error;this.renderContent();return;}this.editorTab=b.dataset.editorTab;this.renderContent();return;}
     if(b.dataset.model){this.selectedModel=b.dataset.model;this.renderContent();return;}
     if(b.dataset.pauseUpload){await this.pauseUpload(b.dataset.pauseUpload);return;}if(b.dataset.resumeUpload){await this.resumeUpload(b.dataset.resumeUpload);return;}if(b.dataset.cancelUpload){await this.cancelUpload(b.dataset.cancelUpload);return;}
-    switch(b.dataset.action){case'refresh':await this.refresh();break;case'refresh-profiles':await this.api.refreshProfiles();await this.refreshProfiles();this.renderContent();break;case'new-profile':await this.newProfile();break;case'validate':await this.validate();break;case'save':await this.save();break;case'apply-saved':await this.apply(this.draft.id);break;case'reload-draft':await this.reloadDraft();break;case'copy-draft':await this.copyDraft();break;case'rebase-draft':if(this.conflictRemote){this.draft.rebase(this.conflictRemote);this.conflictRemote=null;this.editorError='';this.invalidateValidation();this.renderContent();this.show('Latest saved revision is now the base. Review the retained draft, then Save.');}break;case'choose-model':await this.chooseModel();break;case'use-model':await this.useModel();break;case'cancel-picker':this.picker=false;this.view='editor';this.navigationVersion+=1;this.render();break;case'scan':await this.scan();break;case'reload-sources':await this.reloadSources();break;case'inspect-remote':await this.inspectRemote();break;case'pick-profile':this.q('[data-profile-file]').click();break;case'validate-import':await this.importPreview();break;case'commit-import':await this.commitImport();break;case'pick-model':this.q('[data-model-files]').click();break;case'upload':await this.startUpload();break;case'cancel-resume':this.resumeTarget=null;this.uploadFiles=[];this.uploadLabel='';this.renderContent();break;case'start-policy':await this.startPolicy();break;case'update-instruction':await this.updateInstruction();break;case'stop-policy':await this.stopPolicy();break;case'export':{const parsed=this.draft.parse();if(parsed.error)throw Error(parsed.error);const url=URL.createObjectURL(new Blob([this.draft.text],{type:'application/yaml'}));const a=document.createElement('a');a.href=url;a.download=this.draft.id+'.yaml';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);break;}
+    switch(b.dataset.action){case'refresh':await this.refresh();break;case'refresh-profiles':await this.api.refreshProfiles();await this.refreshProfiles();this.renderContent();break;case'new-profile':await this.newProfile();break;case'validate':await this.validate();break;case'save':await this.save();break;case'apply-saved':await this.apply(this.draft.id);break;case'reload-draft':await this.reloadDraft();break;case'copy-draft':await this.copyDraft();break;case'rebase-draft':if(this.conflictRemote){this.draft.rebase(this.conflictRemote);this.conflictRemote=null;this.editorError='';this.invalidateValidation();this.renderContent();this.show('Latest saved revision is now the base. Review the retained draft, then Save.');}break;case'choose-model':await this.chooseModel();break;case'use-model':await this.useModel();break;case'cancel-picker':this.picker=false;this.selectView('editor');this.navigationVersion+=1;this.render();break;case'scan':await this.scan();break;case'reload-sources':await this.reloadSources();break;case'inspect-remote':await this.inspectRemote();break;case'pick-profile':this.q('[data-profile-file]').click();break;case'validate-import':await this.importPreview();break;case'commit-import':await this.commitImport();break;case'pick-model':this.q('[data-model-files]').click();break;case'upload':await this.startUpload();break;case'cancel-resume':this.resumeTarget=null;this.uploadFiles=[];this.uploadLabel='';this.renderContent();break;case'start-policy':await this.startPolicy();break;case'update-instruction':await this.updateInstruction();break;case'stop-policy':await this.stopPolicy();break;case'export':{const parsed=this.draft.parse();if(parsed.error)throw Error(parsed.error);const url=URL.createObjectURL(new Blob([this.draft.text],{type:'application/yaml'}));const a=document.createElement('a');a.href=url;a.download=this.draft.id+'.yaml';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);break;}
     }
   });}
   input(event){const t=event.target;if(t.matches('[data-raw]')){this.draft.setRaw(t.value);this.invalidateValidation();this.editorError='';this.updateDraftIndicators();}else if(t.dataset.field){this.setField(t.dataset.field==='name'?['name']:['execution',t.dataset.field],t.value);}else if(t.matches('[data-import-text]')){this.setImportText(t.value);const b=this.q('[data-action="commit-import"]');if(b)b.disabled=true;}else if(t.matches('[data-import-id]'))this.importNewId=t.value;else if(t.matches('[data-search]')){this.search=t.value;clearTimeout(this.searchTimer);this.searchTimer=setTimeout(()=>void this.safe(()=>this.refreshCatalog()),250);}else if(t.matches('[data-upload-name]'))this.uploadName=t.value;else if(t.matches('[data-instruction]'))this.runInstruction=t.value;else if(t.matches('[data-run-duration]'))this.runDuration=t.value;}
@@ -734,7 +740,7 @@ export class PolicyManagement {
     if(handle?.files?.length){const resumed=await this.api.resumeUpload(id);if(resumed.running!==undefined)this.activeTransfers.set(id,resumed);await this.refreshUploads();this.schedulePoll();return;}
     const record=await this.api.upload(id);if(completedJob(record)||['verifying','publishing','indexing'].includes(record.state)){await this.refreshUploads();return;}
     if(!['folder','archive'].includes(record.kind))throw Error('The server did not return the original bundle kind. Refresh before resuming.');
-    this.resumeTarget=record;this.uploadKind=record.kind;this.uploadSource=record.source_id;this.uploadName=record.destination_name;this.uploadFiles=[];this.uploadLabel='';this.view='uploads';this.render();this.show('Reselect the original checkpoint files. Their recorded chunk hashes are checked before transfer resumes.');
+    this.resumeTarget=record;this.uploadKind=record.kind;this.uploadSource=record.source_id;this.uploadName=record.destination_name;this.uploadFiles=[];this.uploadLabel='';this.selectView('uploads');this.render();this.show('Reselect the original checkpoint files. Their recorded chunk hashes are checked before transfer resumes.');
   }
   async cancelUpload(id){const choice=await this.dialog('Cancel this upload?','Only this upload’s staging data will be canceled. Existing model files remain unchanged.',[{value:'keep',label:'Keep upload',primary:true},{value:'cancel-upload',label:'Cancel upload'}]);if(choice!=='cancel-upload')return;await this.api.cancelUpload(id);this.activeTransfers.delete(id);await this.refreshUploads();}
 }

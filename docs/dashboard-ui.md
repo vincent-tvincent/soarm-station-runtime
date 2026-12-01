@@ -17,6 +17,19 @@ The approved Joint / keyboard IK / Leader modes and measured FK view are now
 available. See [manual controls](manual-dashboard.md) and the
 [deployment evidence](manual-deployment-2026-11-13.md).
 
+## Tab memory
+
+Reloading or revisiting the dashboard in the same tab restores the workspace,
+operator tab, selected arm and motor, camera arrangement, and Arm pose dock,
+split and viewing angle. It also restores the ROS graph selection, filters,
+pan, zoom and list height. Keyboard focus returns to the last identifiable
+control when it is available. An explicit workspace link opens the named
+workspace. A fresh tab starts with the default layout.
+
+The browser stores these view choices in `sessionStorage`. Robot commands,
+control permission and editor contents are separate from these preferences.
+Starting an operation requires the usual explicit action.
+
 ## Operations
 
 The first configured arm is selected automatically when the page loads. You can
@@ -61,7 +74,7 @@ label while camera IDs and model-input keys stay stable.
 - **Floating** places supplementary windows inside the primary image. Drag
   them, or use arrow keys when focused; positions remain bounded on resize.
   A click promotes the feed; a drag does not. Positions are kept per camera
-  for the current page session.
+  in the current tab, including across reloads.
 
 The workspace tabs occupy the left side of the main header directly; the former
 brand label is removed. Dropdown chevrons use a right inset equal to their
@@ -141,7 +154,7 @@ network delivery or wire bandwidth. Message contents are not exported.
 ### Continuous graph-wide activity
 
 **Topics**, **Actions** and **Services** are independent graph visibility
-checkboxes, enabled by default and saved in browser-local preferences. Hiding a
+checkboxes, enabled by default and remembered in the current tab. Hiding a
 type hides its blocks/connections, while monitoring continues. Named nodes stay
 unique and visible. Selecting a hidden interface from the lower list reveals
 its type; hiding the current interface clears its selection/focused view.
@@ -154,7 +167,7 @@ list retains the browser’s normal behavior.
 The horizontal divider above the Topics/Actions/Services pane adjusts its
 height. Drag upward for more list space or downward for more canvas space.
 With the divider focused, Up/Down changes height, Shift makes larger steps,
-Home resets and End maximizes it. The choice is stored locally and clamped to
+Home resets and End maximizes it. The tab remembers the preferred height and fits it to
 the available screen height. Resizing preserves graph zoom, center and selection;
 the list scrolls within its pane.
 

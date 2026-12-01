@@ -1,3 +1,21 @@
+// Dashboard view preferences belong to the current browser tab.
+const tabViewPrefix = 'soarm.dashboard.view.v1.';
+
+export function getTabView(key) {
+  try {
+    return JSON.parse(globalThis.sessionStorage.getItem(tabViewPrefix + key));
+  } catch {
+    return null;
+  }
+}
+
+export function setTabView(key, value) {
+  try {
+    if (value == null) globalThis.sessionStorage.removeItem(tabViewPrefix + key);
+    else globalThis.sessionStorage.setItem(tabViewPrefix + key, JSON.stringify(value));
+  } catch { /* View controls still work when browser storage is unavailable. */ }
+}
+
 /** Pure geometry: image aspect ratios are width / height; all units are CSS px. */
 
 function nonnegative(value, name) {
@@ -281,6 +299,21 @@ export function packEqualCameras({
   return rects;
 }
 
+export const CAMERA_LAYOUTS = ['equal', 'primary', 'floating'];
+
+export function cameraViewPreferences(saved) {
+  const positions = new Map();
+  for (const [id, point] of Object.entries(saved?.positions || {})) {
+    if (id && [point?.u, point?.v].every(n => Number.isFinite(n) && n >= 0 && n <= 1))
+      positions.set(id, {u:point.u, v:point.v});
+  }
+  return {
+    layout: CAMERA_LAYOUTS.includes(saved?.layout) ? saved.layout : 'equal',
+    primary: typeof saved?.primary === 'string' ? saved.primary : '',
+    positions,
+  };
+}
+
 // Both workspace splits use this handle. Their owning views supply size limits
 // and preferences because one resizes the first pane and the other the last.
 export class PaneSeparator {
@@ -373,7 +406,13 @@ export function mountFKDock(visuals, pose, divider) {
   const narrow = doc.defaultView.matchMedia('(max-width: 719px)');
   // Keep horizontal and vertical choices independent as the screen rotates.
   const preferred = {vertical: .55, horizontal: .5};
+  const saved = getTabView('fk-dock');
+  for (const axis of Object.keys(preferred)) {
+    const share = saved?.[axis];
+    if (Number.isFinite(share) && share >= 0 && share <= 1) preferred[axis] = share;
+  }
   let docked = false;
+  const save = () => setTabView('fk-dock', {docked, ...preferred});
 
   function metrics() {
     const stacked = narrow.matches;
@@ -409,6 +448,7 @@ export function mountFKDock(visuals, pose, divider) {
       return {...state, originalShare:preferred[state.orientation]};
     },
     setSize: resize,
+    commit: save,
     restore: state => {
       preferred[state.orientation] = state.originalShare;
       reflow();
@@ -426,9 +466,8 @@ export function mountFKDock(visuals, pose, divider) {
     // Space belongs to this focused button; it is also a global IK preset key.
     if (event.key === ' ' || event.key === 'Enter') event.stopPropagation();
   });
-  toggle.addEventListener('click', () => {
-    separator.finish(false);
-    docked = !docked;
+  function setDocked(value) {
+    docked = value;
     const parent = docked ? visuals : home;
     const before = docked ? null : nextAtHome;
     // A state-preserving DOM move also retains keyboard focus on current browsers.
@@ -442,6 +481,12 @@ export function mountFKDock(visuals, pose, divider) {
     divider.hidden = !docked;
     if (docked) reflow(); else visuals.style.removeProperty('--camera-track');
     updateToggle();
+  }
+  if (saved?.docked === true) setDocked(true);
+  toggle.addEventListener('click', () => {
+    separator.finish(false);
+    setDocked(!docked);
+    save();
   });
 
   narrow.addEventListener('change', () => {separator.finish(true); reflow();});

@@ -1,3 +1,4 @@
+import { getTabView, setTabView } from "./camera-layout.js";
 import { FKView } from "./fk-view.js";
 import { GamepadPanel } from "./gamepad-panel.js";
 import { isTransientTransportError } from "./transport.js";
@@ -67,6 +68,8 @@ export class ManualPanel {
       (this.poseElement?.id === id ? this.poseElement : this.poseElement?.querySelector("#" + id));
     this.fk = new FKView(this.poseElement);
     this.gamepad = new GamepadPanel({element:this.el('gamepad-panel'),manual:this,onCameraCycle,onCameraLayout,env:gamepadEnv});
+    const savedMode = getTabView("manual-mode");
+    if (["ik", "gamepad", "leader"].includes(savedMode)) this.showMode(savedMode);
     this.browserLeader = new BrowserLeaderPanel({element:this.el('browser-leader-panel'),manual:this,serial:leaderSerial});
     this.el('leader-source').onchange=()=>this.safe(()=>this.changeLeaderSource(this.el('leader-source').value));
     this.el("manual-mode").onchange = () =>
@@ -521,6 +524,13 @@ export class ManualPanel {
       if(source==='browser')await this.browserLeader.refreshProfiles();else await this.refreshHosts();
     } finally {this.actionBusy(-1);}
   }
+  showMode(mode) {
+    this.mode = mode;
+    this.el("manual-mode").value = mode;
+    for (const panel of this.element.querySelectorAll("[data-manual-view]"))
+      panel.hidden = panel.dataset.manualView !== mode;
+    this.gamepad?.setActive(this.visible && mode === "gamepad");
+  }
   async changeMode(mode) {
     this.cancelIntent();
     const generation = this.intentGeneration,
@@ -535,11 +545,8 @@ export class ManualPanel {
       } else if (this.isOwnStream()) await this.holdArm(arm);
       if (generation !== this.intentGeneration || arm !== this.arm) return;
       this.ownsStream = false;
-      this.mode = mode;
-      this.gamepad?.setActive(this.visible && mode === "gamepad");
-      this.el("manual-mode").value = mode;
-      for (const v of this.element.querySelectorAll("[data-manual-view]"))
-        v.hidden = v.dataset.manualView !== mode;
+      this.showMode(mode);
+      setTabView("manual-mode", mode);
       this.resetTargets();
       if(mode==='leader')await (this.isBrowserLeader()?this.browserLeader.refreshProfiles():this.refreshHosts());
       if (generation !== this.intentGeneration || arm !== this.arm) return;

@@ -1,3 +1,4 @@
+import { getTabView, setTabView } from "./camera-layout.js";
 import { GamepadInputEngine } from './gamepad-input.js';
 import { isTransientTransportError } from './transport.js';
 
@@ -45,6 +46,7 @@ export class GamepadPanel {
     this.el('gamepad-grip-lock').onclick = () => manual.safe(() => this.toggleGripperLock());
     for (const button of element.querySelectorAll('[data-grip-trigger]'))
       button.onclick = () => manual.safe(() => this.selectGripperTrigger(button.dataset.gripTrigger));
+    if (getTabView('gamepad-bindings-open') === true) this.setBindingsVisible(true);
     this.el('gamepad-bindings-toggle').onclick = () => this.toggleBindings();
     for (const button of element.querySelectorAll('[data-gamepad-speed]'))
       button.onclick = () => manual.setSpeed(Number(button.dataset.gamepadSpeed));
@@ -243,7 +245,12 @@ export class GamepadPanel {
     if (actions.includes('nextcameralayout')) this.onCameraLayout();
   }
   toggleBindings() {
-    const box=this.el('gamepad-bindings'); box.hidden=!box.hidden;
+    const visible = this.el('gamepad-bindings').hidden;
+    this.setBindingsVisible(visible);
+    setTabView('gamepad-bindings-open', visible);
+  }
+  setBindingsVisible(visible) {
+    const box=this.el('gamepad-bindings'); box.hidden=!visible;
     this.el('gamepad-bindings-toggle').textContent=box.hidden?'Show controller bindings':'Hide controller bindings';
     this.el('gamepad-bindings-toggle').setAttribute('aria-expanded',String(!box.hidden));
   }

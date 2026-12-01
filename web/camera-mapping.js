@@ -1,3 +1,5 @@
+import { getTabView, setTabView } from "./camera-layout.js";
+
 export function assignSource(draft, role, device) {
   const updated = { ...draft };
   const previousRole = Object.keys(draft).find((key) => draft[key] === device);
@@ -86,9 +88,12 @@ export function mountCameraMapping(client, resetViews) {
     }
   }
 
+  panel.hidden = getTabView('camera-mapping-open') !== true;
+  toggle.setAttribute('aria-expanded', String(!panel.hidden));
   toggle.onclick = () => {
     panel.hidden = !panel.hidden;
     toggle.setAttribute('aria-expanded', String(!panel.hidden));
+    setTabView('camera-mapping-open', !panel.hidden);
     if (!panel.hidden) request();
   };
   refresh.onclick = () => request();

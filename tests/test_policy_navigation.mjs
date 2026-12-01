@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PolicyManagement } from '../web/policy-management.js';
 import { ProfileDraft } from '../web/policy-draft.js';
+import { setTabView } from '../web/camera-layout.js';
+import { mockTabStorage } from './fixtures/tab-storage.mjs';
 
 const pending=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return{promise,resolve,reject};};
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
@@ -453,4 +455,33 @@ test('a requested profile with no known arm uses its exact pending identity inst
   assert.equal(m.pendingForDisplay(),null);
   const banner={innerHTML:''};m.q=()=>banner;PolicyManagement.prototype.renderActive.call(m);
   assert.doesNotMatch(banner.innerHTML,/Unrelated global request/);
+});
+
+test('restoring policy navigation keeps only the selected tab and starts with fresh inputs', async t => {
+  mockTabStorage(t);
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', {configurable:true, value:new EventTarget()});
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'window', previous);
+    else delete globalThis.window;
+  });
+  const root = new EventTarget();
+  root.querySelector = () => new EventTarget();
+  class Panel extends PolicyManagement {
+    render() {}
+  }
+  const mount = () => new Panel({element:{querySelector:() => root}, client:{}, api:{}});
+  const panel = mount();
+  for (const tab of ['models', 'sources', 'uploads', 'run', 'profiles']) {
+    assert.equal(await panel.navigate(tab, {guard:false}), true);
+    const restored = mount();
+    assert.equal(restored.view, tab);
+    assert.equal(restored.startedRun, null);
+    assert.equal(restored.draft, null);
+    assert.deepEqual(restored.uploadFiles, []);
+  }
+  for (const invalid of ['editor', 'import', 'unrecognized', {operation:'run'}]) {
+    setTabView('policy-tab', invalid);
+    assert.equal(mount().view, 'profiles');
+  }
 });
