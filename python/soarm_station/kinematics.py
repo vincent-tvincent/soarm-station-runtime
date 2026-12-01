@@ -11,6 +11,9 @@ def plan_cartesian(config,targets,start,gripper):
     # describe the model, and must not silently constrain this solver as well.
     solver.solver.enable_joint_limits(False)
     q=np.asarray([start[n] for n in names]);result=[];elapsed=0.;deadline=time.monotonic()+config.get('ik_timeout_s',2.)
+    # LeRobot sets joint values before IK, but Placo's first Newton step also
+    # needs the frame transforms and Jacobians updated at the starting pose.
+    solver.forward_kinematics(np.rad2deg(q))
     for t in targets:
         if t['frame_id']!=config['base_frame']:raise ValueError('Cartesian frame mismatch')
         mode=t.get('orientation_mode','POSITION_ONLY') or 'POSITION_ONLY'
