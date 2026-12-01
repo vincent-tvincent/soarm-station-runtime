@@ -129,6 +129,11 @@ type hides its blocks/connections, while monitoring continues. Named nodes stay
 unique and visible. Selecting a hidden interface from the lower list reveals
 its type; hiding the current interface clears its selection/focused view.
 
+On the graph canvas, wheel and trackpad zoom are anchored at the cursor. Small
+trackpad scrolls accumulate by distance. A typical mouse notch zooms in about
+10%. Two-finger pinch uses its own sensitivity. Scrolling in the interface
+list retains the browser’s normal behavior.
+
 The horizontal divider above the Topics/Actions/Services pane adjusts its
 height. Drag upward for more list space or downward for more canvas space.
 With the divider focused, Up/Down changes height, Shift makes larger steps,
