@@ -968,19 +968,7 @@ export class GraphExplorer {
     });
     this.svg.addEventListener("pointerup", () => (drag = null));
     this.svg.addEventListener("pointercancel", () => (drag = null));
-    this.svg.addEventListener(
-      "wheel",
-      (e) => {
-        e.preventDefault();
-        const r = this.svg.getBoundingClientRect();
-        this.zoom(
-          e.deltaY > 0 ? 0.9 : 1.1,
-          e.clientX - r.left,
-          e.clientY - r.top,
-        );
-      },
-      { passive: false },
-    );
+    this.svg.addEventListener("wheel", (event) => this.zoomWheel(event), { passive: false });
     this.host.onkeydown = (e) => {
       if (e.target !== this.host) return;
       if (e.key === "+" || e.key === "=") this.zoom(1.2);
@@ -1380,6 +1368,20 @@ export class GraphExplorer {
     };
     this.didFit = true;
     this.applyTransform();
+  }
+  zoomWheel(event) {
+    const mode = event.deltaMode;
+    const delta = event.deltaY;
+    if (!Number.isFinite(delta) || delta === 0) return;
+    const bounds = this.svg.getBoundingClientRect();
+    // A conventional wheel notch is about 100 pixels or three lines. High-resolution
+    // trackpads split equivalent travel across many fractional pixel events.
+    const pixelsPerUnit = mode === 1 ? 100 / 3 : mode === 2 ? bounds.height : 1;
+    // Browser pinch gestures arrive as Ctrl+wheel with small logarithmic pixel deltas.
+    const sensitivity = event.ctrlKey && mode === 0 ? 0.01 : Math.log(1.1) / 100;
+    event.preventDefault();
+    this.zoom(Math.exp(-delta * pixelsPerUnit * sensitivity),
+      event.clientX - bounds.left, event.clientY - bounds.top);
   }
   zoom(factor, x = this.host.clientWidth / 2, y = this.host.clientHeight / 2) {
     const old = this.transform.k,
