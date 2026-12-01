@@ -117,7 +117,7 @@ monitoring:
 creating or opening the database. Changing the path does not move existing
 history automatically. See [storage configuration and migration](docs/runtime-reference.md#telemetry-storage-location).
 
-For remote dashboard access, initialize the certificate with the hostname used by clients, for example `.venv/bin/python scripts/init-local --name robot.example.net`, before first launch. Initialization preserves existing credentials. Tokens, private keys, calibration, datasets and generated environments are excluded from Git.
+For a browser-trusted dashboard on a Tailscale network, [set up and renew the Station host’s HTTPS certificate](docs/tailscale-https.md). For deployments using the generated self-signed certificate, pass the client-facing hostname to `scripts/init-local --name robot.example.net` before first launch and configure client trust. Initialization preserves existing credentials. Tokens, private keys, calibration, datasets and generated environments are excluded from Git.
 
 The runtime uses authenticated DDS on domain 71 with localhost discovery. Remote operators normally use HTTPS/WebSocket. See the [runtime reference](docs/runtime-reference.md) for resource configuration, control contracts, model deployment and telemetry.
 
