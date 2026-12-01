@@ -1071,8 +1071,16 @@ export class ManualPanel {
           point(ref.tcp.position_m) && Number.isFinite(ref.gripper_percent) &&
           Array.isArray(ref.joints) && ref.joints.length > 0 && ref.joints.every(j => point(j?.position_m)) &&
           Array.isArray(ref.segments) && ref.segments.length > 0 && ref.segments.every(s => point(s?.start_m) && point(s?.end_m));
-        this.trajectoryView = {...base, reference_geometry:validReference ? ref : null,
-          measured_segments_m:validSegments ? segments : []};
+        const waypoints = plan.path_space === 'joint' ? base.waypoint_poses : null;
+        const validPoses = Array.isArray(waypoints) && waypoints.length === base.waypoint_count && waypoints.length <= 256 &&
+          waypoints.every((pose,i) => pose?.index === i && Array.isArray(pose.points_m) &&
+            pose.points_m.length >= 2 && pose.points_m.length <= 64 && pose.points_m.every(point) &&
+            (!pose.jaw_points_m || (Array.isArray(pose.jaw_points_m) && pose.jaw_points_m.length <= 64 && pose.jaw_points_m.every(point))));
+        const arrived = Array.isArray(plan.reached_waypoint_indices) && validPoses
+          ? plan.reached_waypoint_indices.filter(i=>Number.isInteger(i) && i>=0 && i<waypoints.length) : [];
+        this.trajectoryView = {...base, path_space:plan.path_space, reference_geometry:validReference ? ref : null,
+          measured_segments_m:validSegments ? segments : [], waypoint_poses:validPoses ? waypoints : [],
+          reached_waypoint_indices:validPoses ? [...new Set([...(unchanged?old.reached_waypoint_indices:[]),...arrived])] : []};
         this.fk.setTrajectory(this.trajectoryView);
       } else {
         this.trajectoryView = null;

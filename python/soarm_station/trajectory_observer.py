@@ -13,8 +13,51 @@ MAX_GAP_NS = 500_000_000
 SAMPLE_PERIOD_S = .1
 
 
+class WaypointProgress:
+    """Only matching fresh encoder samples can retire observed, eligible waypoints."""
+    def __init__(self, config, positions):
+        self.names = [joint['name'] for joint in config['joints']]
+        self.tolerances = [joint.get('goal_tolerance_rad', .03) for joint in config['joints']]
+        if not 2 <= len(positions) <= 257:
+            raise ValueError('Expected an admitted seed and body joint waypoints')
+        self.targets = [self.pose(q) for q in positions[1:]]
+        self.observed = {}
+        self.reached = set()
+
+    def pose(self, q):
+        if set(q) != set(self.names):
+            raise ValueError('Expected complete named joint waypoint')
+        values = [q[name] for name in self.names]
+        if any(type(v) not in (int,float) or not math.isfinite(v) for v in values):
+            raise ValueError('Expected finite waypoint pose')
+        return values
+
+    def eligible(self, count, confirmed_ns):
+        if type(count) is not int or not 0 <= count <= len(self.targets):
+            raise ValueError('Invalid native eligible waypoint count')
+        current = count-1
+        # Record only the segment observed to be open now. Keep observed
+        # predecessors eligible while the plant catches up, even through more
+        # than one short segment. Never synthesize eligibility for skipped ones.
+        if current>=0 and current>max(self.reached,default=-1):
+            self.observed.setdefault(current, confirmed_ns)
+
+    def sample(self, stamp, q):
+        pose = self.pose(q)
+        matched = [index for index, after in self.observed.items()
+                   if stamp >= after and all(abs(v-target) <= tol for v,target,tol in
+                                             zip(pose, self.targets[index], self.tolerances))]
+        if matched:
+            # One measurement certifies at most one occurrence. A later match
+            # supersedes earlier missed targets; never backfill a repeated pose.
+            last = max(matched)
+            self.reached.add(last)
+            self.observed = {i:t for i,t in self.observed.items() if i>last}
+
+
 class ArmTrail:
-    def __init__(self, scope, revision, first_stamp):
+    def __init__(self, scope, revision, first_stamp, progress=None):
+        self.progress = progress
         self.scope = scope
         self.revision = revision
         self.first_stamp = first_stamp
@@ -24,6 +67,7 @@ class ArmTrail:
         self.reference = None
 
     def interrupted(self):
+        if self.progress:self.progress.observed.clear()
         self.gap = True
         self.reference = None
 
@@ -43,7 +87,8 @@ class ArmTrail:
                 segments.append([])
             segments[-1].append(point)
         fresh = self.stamp and not self.gap and 0 <= now_ns-self.stamp <= MAX_GAP_NS
-        return {'measured_segments_m': segments, 'reference_geometry': self.reference if fresh else None}
+        return {'measured_segments_m': segments, 'reference_geometry': self.reference if fresh else None,
+                'reached_waypoint_indices': sorted(self.progress.reached) if self.progress else []}
 
 
 def active_scope(state):
@@ -126,7 +171,12 @@ class TrajectoryObserver:
         if known is None or plan['revision'] != known:
             # The sample was acquired before this read proved which path was
             # current. First accept an encoder acquisition *after* the proof.
-            with self.lock:self.trails[arm] = ArmTrail(scope, plan['revision'], time.time_ns())
+            first_stamp = time.time_ns()
+            progress = None
+            if plan.get('operation_type')=='TRAJECTORY' and plan.get('path_space')=='joint':
+                progress = WaypointProgress(self.model(arm).config, plan['positions'])
+                progress.eligible(plan['eligible_waypoint_count'], first_stamp)
+            with self.lock:self.trails[arm] = ArmTrail(scope, plan['revision'], first_stamp, progress)
             return
         stamp = sample['time_ns']
         if type(stamp)!=int or not 0 <= time.time_ns()-stamp <= 150_000_000 or not 0 <= sample['age_ms'] <= 150:
@@ -146,11 +196,17 @@ class TrajectoryObserver:
         if ref is not None and type(jaw) in (int,float) and math.isfinite(jaw):
             try:reference = model.fk(ref, jaw)
             except ValueError:pass  # Retain the valid encoder sample independently.
-        with self.lock:trail.append(stamp, point, reference)
+        with self.lock:
+            if trail.progress:
+                if stamp-trail.stamp > MAX_GAP_NS and trail.stamp:
+                    trail.interrupted()
+                trail.progress.eligible(plan['eligible_waypoint_count'], time.time_ns())
+                trail.progress.sample(stamp, sample['positions'])
+            trail.append(stamp, point, reference)
 
     def view(self, arm, scope, revision):
         with self.lock:
             trail = self.trails.get(arm)
             if trail is not None and trail.scope==scope and trail.revision==revision:
                 return trail.view(time.time_ns())
-            return {'measured_segments_m': [], 'reference_geometry': None}
+            return {'measured_segments_m': [], 'reference_geometry': None, 'reached_waypoint_indices': []}

@@ -2024,6 +2024,9 @@ kbd {
   border-top: 1px solid var(--line);
   padding-top: 8px;
 }
+.fk-path-key { display:inline-flex; align-items:center; gap:4px; cursor:pointer; }
+.fk-path-key input { margin:0; accent-color:#08726d; }
+.fk-waypoints-key { color:#53616c; }
 .fk-warning-key { color: #805600; }
 .fk-alert-key {
   color: var(--red, #d9231b);

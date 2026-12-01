@@ -1,4 +1,5 @@
 """Per-arm state owner. Network/ROS never writes a motor directly."""
+import bisect
 import copy
 import hashlib
 import json
@@ -349,13 +350,20 @@ class ArmController:
                 return {'state': 'none'}
             revision = self.generation
             path = self.path
+            kind = self.op['operation_type']
+            cartesian = kind == 'TRAJECTORY' and self.op.get('payload_kind') == 'CARTESIAN_TARGET'
+            elapsed = max(0., now() - self.op['start'])
 
-        # A stream replacement installs a new list; the points of the previous
-        # path remain immutable. Serialization and FK do not hold the motor lock.
+        # Path replacement installs a new list. Read its immutable samples
+        # outside the motor lock. Eligibility starts when a segment starts;
+        # encoder feedback separately establishes that its endpoint was reached.
+        count = min(len(path) - 1, bisect.bisect_right(path, elapsed, key=lambda point: point[0]))
+        result = {'scope': identity, 'revision': revision, 'operation_type': kind,
+                  'path_space': 'cartesian' if cartesian else 'joint', 'eligible_waypoint_count': count}
         if revision == known_revision:
-            return {'state': 'unchanged', 'scope': identity, 'revision': revision}
-        return {'state': 'active', 'scope': identity, 'revision': revision,
-                'positions': [positions for _, positions, _ in path]}
+            return {**result, 'state': 'unchanged'}
+        return {**result, 'state': 'active', 'positions': [q for _, q, _ in path],
+                'gripper_percentages': [gripper for _, _, gripper in path]}
 
     def feedback(self):
         with self.lock:

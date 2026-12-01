@@ -136,7 +136,7 @@ test('active native TCP path uses the measured view projection, orbits, and clea
   const owner=view(geometry,null), elements=new Map();
   owner.element={querySelector(key){if(!elements.has(key))elements.set(key,new Element());return elements.get(key);}};
   owner.issues=new JointIssueColors();
-  const plan={frame_id:'arm_base',tcp_frame:'tip',waypoint_count:2,points_m:[[0,.1,.2],[.05,.08,.22],[.1,.1,.25]]};
+  const plan={path_space:'cartesian',frame_id:'arm_base',tcp_frame:'tip',waypoint_count:2,points_m:[[0,.1,.2],[.05,.08,.22],[.1,.1,.25]]};
   const overlay=()=>owner.svg.children.find(n=>n.attributes.class==='fk-planned-trajectory');
   owner.setTrajectory(plan);
   assert.ok(overlay());assert.equal(elements.get('.fk-path-key').hidden,false);
@@ -160,7 +160,7 @@ test('running path hides a distant manual draft, its difference lines and its im
   const hasDraft=()=>owner.svg.children.some(n=>n.attributes['stroke-dasharray']==='5 5');
   const hasDifference=()=>owner.svg.children.some(n=>n.attributes.class==='fk-position-difference');
   owner.draw();assert.ok(hasDraft() && hasDifference());
-  owner.setTrajectory({frame_id:'arm_base',tcp_frame:'tip',waypoint_count:2,points_m:[[.35,.03,.2],[.38,.05,.23],[.39,.06,.24]]});
+  owner.setTrajectory({path_space:'cartesian',frame_id:'arm_base',tcp_frame:'tip',waypoint_count:2,points_m:[[.35,.03,.2],[.38,.05,.23],[.39,.06,.24]]});
   const planBounds=owner.svg.attributes.viewBox;
   assert.equal(hasDraft(),false);assert.equal(hasDifference(),false);
   assert.equal(elements.get('.fk-target-key').hidden,true);assert.equal(elements.get('.fk-difference-key').hidden,true);
@@ -183,7 +183,7 @@ test('scoped target geometry and segmented encoder trace replace only the manual
   const scope={arm_id:'arm1',runtime_boot_id:'boot',controller_session:'sess',operation_id:'op',operation_epoch:4};
   const points=[[.30,.02,.2],[.35,.03,.23]],chunks=[[[.29,.02,.19],[.30,.02,.20]],[[.32,.025,.21]]];
   owner.poseScope={...scope};
-  owner.setTrajectory({scope,frame_id:'arm_base',tcp_frame:'tip',waypoint_count:1,points_m:points,
+  owner.setTrajectory({scope,path_space:'cartesian',frame_id:'arm_base',tcp_frame:'tip',waypoint_count:1,points_m:points,
                        reference_geometry:commanded,measured_segments_m:chunks});
   const byClass=kind=>owner.svg.children.filter(n=>n.attributes.class===kind);
   const targetSegment=()=>owner.svg.children.find(n=>n.attributes['data-pose-source']==='commanded');
@@ -197,10 +197,57 @@ test('scoped target geometry and segmented encoder trace replace only the manual
   assert.equal(elements.get('.fk-target-key').textContent,'┄ Target');
   assert.equal(elements.get('.fk-target-key').hidden,false);
   assert.equal(elements.get('.fk-measured-path-key').hidden,false);
+  for (const space of ['joint', undefined, 'unsupported']) {
+    owner.setTrajectory({...owner.trajectory,path_space:space});
+    assert.equal(byClass('fk-planned-trajectory').length,0);
+    assert.equal(byClass('fk-trajectory-end').length,0);
+    assert.equal(elements.get('.fk-path-key').hidden,space!=='joint');
+    assert.equal(elements.get('.fk-path-key input').checked,false);
+    assert.equal(byClass('fk-measured-path').length,2);
+    assert.equal(elements.get('.fk-measured-path-key').hidden,false);
+    assert.equal(Number(targetSegment().attributes.x2),owner.project(commanded.tcp.position_m).x);
+    assert.equal(targetSegment().attributes.stroke,'#a5a5a0');assert.equal(targetSegment().attributes['stroke-dasharray'],'5 5');
+  }
   owner.poseScope={...scope,operation_epoch:5};owner.draw();
   assert.equal(targetSegment(),undefined);assert.equal(byClass('fk-measured-path').length,0);
   assert.equal(byClass('fk-planned-trajectory').length,0);
   owner.setTrajectory(null);
   assert.ok(owner.svg.children.some(n=>n.attributes['data-pose-source']==='draft'));
   assert.equal(elements.get('.fk-measured-path-key').hidden,true);
+});
+
+
+test('joint targets retire individually by encoder-confirmed index and the optional FK line is independent',t=>{
+  documentFixture(t);
+  const p=[.35,.02,.1],geometry={...pose([joint('wrist',p)]),position_m:p,tcp:{position_m:p,frame:'tip'},gripper_percent:40,
+    rotation_matrix:[[1,0,0],[0,1,0],[0,0,1]],segments:[{from:'base',to:'wrist',start_m:[0,0,0],end_m:p}]};
+  const owner=view(geometry,null), elements=new Map();
+  owner.element={querySelector(key){if(!elements.has(key))elements.set(key,new Element());return elements.get(key);}};
+  owner.issues=new JointIssueColors();
+  const waypoints=[0,1,2].map(i=>({index:i,points_m:[[0,0,0],[.1,.01*i,.2],[.2,.01*i,.24]],
+    jaw_points_m:[[.18,.01*i,.22],[.2,.01*i,.23]]}));
+  const plan={frame_id:'arm_base',tcp_frame:'tip',revision:4,waypoint_count:3,path_space:'joint',
+    points_m:[[.1,0,.1],[.2,.2,.22],[.25,.2,.22],[.3,.1,.1]],reference_geometry:geometry,
+    measured_segments_m:[[[.19,.02,.11],[.21,.01,.12]]],waypoint_poses:waypoints,reached_waypoint_indices:[]};
+  const mark=kind=>owner.svg.children.find(n=>n.attributes.class===kind);
+  owner.setTrajectory(plan);
+  assert.equal(mark('fk-planned-trajectory'),undefined);
+  assert.equal(mark('fk-trajectory-end'),undefined);
+  assert.ok(mark('fk-measured-path'));
+  assert.equal(mark('fk-waypoint-targets').attributes['data-indices'],'0,1,2');
+  assert.equal((mark('fk-waypoint-targets').attributes.d.match(/M/g)||[]).length,6,'three arm and three gripper-branch subpaths');
+  owner.setPathVisible(true);
+  assert.ok(mark('fk-planned-trajectory'));assert.ok(mark('fk-trajectory-end'));assert.ok(mark('fk-measured-path'));
+  owner.setTrajectory({...plan,reached_waypoint_indices:[1]});
+  assert.equal(mark('fk-waypoint-targets').attributes['data-indices'],'0,2','schedule alone cannot retire a skipped earlier index');
+  assert.ok(mark('fk-planned-trajectory'));
+  owner.setPathVisible(false);assert.equal(mark('fk-planned-trajectory'),undefined);
+  owner.setTrajectory({...plan,path_space:'cartesian'});
+  assert.ok(mark('fk-planned-trajectory'),'Cartesian paths default visible separately');
+  assert.equal(mark('fk-waypoint-targets'),undefined);
+  owner.setTrajectory({...plan,reached_waypoint_indices:[0,1,2]});
+  assert.equal(mark('fk-waypoint-targets'),undefined);assert.equal(elements.get('.fk-waypoints-key').hidden,true);
+  assert.ok(mark('fk-measured-path'));
+  owner.setTrajectory(null);assert.equal(mark('fk-waypoint-targets'),undefined);
+  assert.equal(mark('fk-measured-path'),undefined);assert.equal(elements.get('.fk-path-key').hidden,true);
 });

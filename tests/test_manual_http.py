@@ -178,6 +178,7 @@ def test_active_trajectory_route_uses_the_native_path_and_exact_operation_identi
         before = (arm.backend.writes,dict(arm.windows))
         plan = await read()
         assert plan['state']=='active' and plan['waypoint_count']==1 and plan['scope']['operation_id']==grant['operation_id']
+        assert plan['path_space']=='joint' and plan['operation_type']=='TRAJECTORY' and plan['eligible_waypoint_count']==1
         assert plan['frame_id']=='arm1_base' and plan['tcp_frame']=='gripper_frame_link'
         points = plan['points_m']
         model=routes.model('arm1')
@@ -239,6 +240,8 @@ def test_cartesian_tcp_path_appears_only_after_planner_admission_and_clears_at_c
         arm._tick(10.,.01)
         admitted=arm.trajectory_path(scope)
         assert admitted['state']=='active' and admitted['positions']==[HOME,dest]
+        assert admitted['path_space']=='cartesian' and admitted['eligible_waypoint_count']==1
+        assert admitted['gripper_percentages']==[42.,42.]
         arm.q=dest;arm.sample_time=11.
         arm._tick(11.,1.)
         assert arm.completed[scope['operation_id']]['reason']=='PATH_COMPLETE'
@@ -282,3 +285,76 @@ def test_known_trajectory_revision_still_updates_measured_trail_and_reference():
         active[0]=False
         assert await request(known_revision=revision)=={'state':'none'}
     asyncio.run(client_case(config(),check))
+
+
+def test_waypoint_eligibility_follows_the_active_segment_and_restarts_for_a_new_path(monkeypatch):
+    from soarm_station import control
+    cfg = config()
+    arm = control.ArmController(cfg['arms'][0], cfg, 'boot', {})
+    clock = [10.]
+    monkeypatch.setattr(control, 'now', lambda: clock[0])
+    arm.q = dict(HOME)
+    arm.gripper = 42.
+    arm.sample_time = clock[0]
+    arm.set_permission(True, 'test', arm.session)
+    grant = arm.begin({'principal':'test','runtime_boot_id':'boot','controller_session':arm.session,
+                       'operation_type':'TRAJECTORY','mode':'STREAM'})
+    scope = {k:grant[k] for k in ('arm_id','runtime_boot_id','controller_session','operation_id','operation_epoch')}
+    pts = [{'time_s':t,'positions':{**HOME,'shoulder_pan': HOME['shoulder_pan']+x}}
+           for t,x in [(1.,.1),(2.,.2),(3.,0.)]]
+    def replace(rev):
+        g=arm.feedback()
+        arm.input({**{k:g[k] for k in ('runtime_boot_id','controller_session','operation_id','operation_epoch','window_id')},
+                   'principal':'test','sequence':rev,'semantic_revision':rev,
+                   'input_id':str(rev),'frame_kind':'COMMAND','body':{'points':pts}})
+    replace(1)
+    plan=arm.trajectory_path(scope)
+    for elapsed, eligible in [(0.,1),(.9,1),(1.,2),(2.1,3),(7.,3)]:
+        clock[0]=10.+elapsed
+        p=arm.trajectory_path(scope,plan['revision'])
+        assert p['state']=='unchanged' and p['eligible_waypoint_count']==eligible and p['path_space']=='joint'
+    arm.sample_time=clock[0]
+    replace(2)
+    fresh=arm.trajectory_path(scope,plan['revision'])
+    assert fresh['state']=='active' and fresh['eligible_waypoint_count']==1
+
+
+def test_joint_waypoint_geometry_is_compact_cached_per_revision_and_compressed(monkeypatch):
+    async def check(client,routes):
+        arm='arm1';scope={'arm_id':arm,'runtime_boot_id':'b','controller_session':'c','operation_id':'op','operation_epoch':1}
+        params={k:str(v) for k,v in scope.items() if k!='arm_id'}
+        destination={**HOME,'wrist_flex':HOME['wrist_flex']+.07}
+        r=[1];space=['joint']
+        class Source:
+            def call(self,kind,**kwargs):
+                assert kind=='trajectory_path' and kwargs['scope']==scope
+                common={'scope':dict(scope),'operation_type':'TRAJECTORY','path_space':space[0],
+                        'revision':r[0],'eligible_waypoint_count':1}
+                if r[0]==kwargs['known_revision']:return {**common,'state':'unchanged'}
+                return {**common,'state':'active','positions':[dict(HOME),destination,destination],'gripper_percentages':[50.,20.,70.]}
+        routes.clients[arm]=Source()
+        model=routes.model(arm);original=model.waypoint_poses;calls=[]
+        def project(points, open_jaws):
+            calls.append(len(points));return original(points,open_jaws)
+        monkeypatch.setattr(model,'waypoint_poses',project)
+        async def read(**extra):
+            async with client.get('/api/manual/arm1/trajectory',params={**params,**extra},
+                                  headers={'Accept-Encoding':'gzip'}) as response:
+                assert response.status==200 and response.headers['Content-Encoding']=='gzip'
+                assert response.headers['Cache-Control']=='no-store' and 'Accept-Encoding' in response.headers['Vary']
+                return await response.json()
+        first=await read()
+        assert [p['index'] for p in first['waypoint_poses']]==[0,1]
+        target=first['waypoint_poses'][0]
+        assert target['points_m'][-1]==model.fk(destination,20.)['position_m']
+        assert target['points_m']==first['waypoint_poses'][1]['points_m']
+        assert target['jaw_points_m']!=first['waypoint_poses'][1]['jaw_points_m']
+        assert first['reached_waypoint_indices']==[]
+        assert (await read())['waypoint_poses']==first['waypoint_poses'] and calls==[3]
+        same=await read(known_revision=1)
+        assert same['state']=='unchanged' and same['path_space']=='joint'
+        assert 'waypoint_poses' not in same and same['reached_waypoint_indices']==[]
+        r[0]=2;space[0]='cartesian'
+        updated=await read(known_revision=1)
+        assert updated['state']=='active' and updated['points_m'] and 'waypoint_poses' not in updated
+    asyncio.run(client_case(config(), check))

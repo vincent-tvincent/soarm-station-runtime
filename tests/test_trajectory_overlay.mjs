@@ -12,7 +12,7 @@ function fixture() {
     client:{connected:true, request(url){return new Promise((resolve,reject)=>requests.push({url,resolve,reject}));}}});
   const plan = (changes={})=>({scope:{arm_id:panel.arm, runtime_boot_id:state.runtime_boot_id,
     controller_session:state.controller_session, operation_id:state.operation_id, operation_epoch:state.operation_epoch},
-    state:'active', revision:11, frame_id:'base', tcp_frame:'tip', points_m:[[0,0,0],[.1,.2,.3]], ...changes});
+    state:'active', revision:11, path_space:'cartesian', frame_id:'base', tcp_frame:'tip', points_m:[[0,0,0],[.1,.2,.3]], ...changes});
   return {panel, state, requests, plan, visiblePath:()=>path};
 }
 
@@ -107,7 +107,11 @@ test('plan geometry stays cached while encoder history and the commanded arm ref
   assert.equal(v.reference_geometry,null);assert.deepEqual(v.measured_segments_m,[]);
   v=await load({...update,reference_geometry:{...firstRef,gripper_percent:null},measured_segments_m:[[[0,0,NaN]]]});
   assert.equal(v.reference_geometry,null);assert.deepEqual(v.measured_segments_m,[]);
-  v=await load(plan({revision:12,points_m:[[.4,0,0],[.5,0,0]]}));
+  v=await load({...update,path_space:undefined});
+  assert.equal(v.path_space,undefined,'a response lacking path provenance cannot display a planned line');
+  assert.equal(v.reference_geometry,nextRef);assert.equal(v.measured_segments_m,update.measured_segments_m);
+  v=await load(plan({revision:12,path_space:'joint',points_m:[[.4,0,0],[.5,0,0]]}));
+  assert.equal(v.path_space,'joint');
   assert.ok(v.revision===12 && v.reference_geometry===null && !v.measured_segments_m.length);
 });
 
@@ -122,4 +126,22 @@ test('unadmitted TRAJECTORY status suppresses a manual draft until the operation
   assert.deepEqual(calls.at(-1),[null,true]);
   state.phase='HOLD';await panel.refreshTrajectory();
   assert.deepEqual(calls.at(-1),[null,undefined]);
+});
+
+test('static waypoint poses are cached by revision and confirmed indices never leak to a replacement',async()=>{
+ const {panel,requests,plan,visiblePath}=fixture();
+ const poses=[0,1].map(i=>({index:i,points_m:[[0,0,0],[.3,i*.02,.2]]}));
+ async function read(data){panel.trajectoryNext=0;const work=panel.refreshTrajectory();requests.at(-1).resolve(data);await work;return visiblePath();}
+ const first=plan({path_space:'joint',waypoint_count:2,waypoint_poses:poses,reached_waypoint_indices:[]});
+ const unchanged=plan({path_space:'joint',state:'unchanged'});delete unchanged.points_m;
+ let value=await read(first);
+ assert.equal(value.waypoint_poses,poses);assert.deepEqual(value.reached_waypoint_indices,[]);
+ value=await read({...unchanged,reached_waypoint_indices:[1,55]});
+ assert.deepEqual(value.reached_waypoint_indices,[1]);assert.equal(value.waypoint_poses,poses);
+ value=await read({...unchanged,reached_waypoint_indices:[]});
+ assert.deepEqual(value.reached_waypoint_indices,[1]);
+ value=await read({...first,revision:12,reached_waypoint_indices:[]});
+ assert.deepEqual(value.reached_waypoint_indices,[]);
+ value=await read({...first,revision:13,waypoint_poses:[poses[1],poses[0]]});
+ assert.deepEqual(value.waypoint_poses,[]);
 });

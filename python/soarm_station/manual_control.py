@@ -219,6 +219,28 @@ class ManualControl:
             frames[joint['child']] = transform.copy()
         return transform, origins, axes, frames
 
+    def waypoint_poses(self, positions, openings):
+        """Compact target skeletons in native order. Index zero is the first target."""
+        if not 2 <= len(positions) <= 257 or len(positions) != len(openings):
+            raise ValueError('Expected aligned trajectory seed and waypoint targets')
+        result = []
+        for index,(q,g) in enumerate(zip(positions[1:], openings[1:])):
+            geometry = self.fk(q,g)
+            body = []
+            jaw = []
+            chain = body
+            for segment in geometry['segments']:
+                if not chain:
+                    chain.append(segment['start_m'])
+                chain.append(segment['end_m'])
+                if segment['to'] == 'tcp':
+                    chain = jaw
+            pose = {'index':index, 'points_m':body}
+            if jaw:
+                pose['jaw_points_m'] = jaw
+            result.append(pose)
+        return result
+
     def trajectory_tcp(self, positions):
         """Sample the owner's linear joint interpolation using the configured TCP."""
         if not 2 <= len(positions) <= 257:

@@ -191,7 +191,7 @@ Paths below are relative to the gateway. `{arm_id}`, `{camera_id}`, `{host_id}` 
 | POST | `/api/workflows` | `{arm_id, operator_session_id, definition_id}`; run an already configured workflow definition. Does not upload arbitrary task code. |
 | GET | `/api/manual/{arm_id}/describe` | Kinematic capability, frames, key map, speed levels and available named poses. |
 | POST | `/api/manual/{arm_id}/fk` | Calculate geometry from `{positions, gripper}`; optional target overlay. No actuation. |
-| GET | `/api/manual/{arm_id}/trajectory` | Read the admitted gripper path for the operation identity in arm status. See [planned path](docs/dashboard-api.md#active-trajectory-in-the-arm-pose-view). |
+| GET | `/api/manual/{arm_id}/trajectory` | Read the scoped trajectory, waypoint target poses, commanded arm and measured gripper trail. See [trajectory overlays](docs/dashboard-api.md#active-trajectory-in-the-arm-pose-view). |
 | POST | `/api/manual/{arm_id}/step` | Calculate one incremental IK target from measured/reference joints, keys and `dt_s`. No actuation. |
 | POST | `/api/manual/{arm_id}/preset` | Calculate configured Home/Fold target using `{positions, gripper, name, preserve_wrist?}`. No actuation. |
 | POST | `/api/manual/{arm_id}/roll` | Calculate a configured wrist-roll target using `{positions, gripper, name}`. No actuation. |

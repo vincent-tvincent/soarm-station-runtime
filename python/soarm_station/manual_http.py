@@ -1,5 +1,6 @@
 """Kinematics-only dashboard routes. Returned targets use the existing DIRECT stream."""
 import asyncio
+import json
 from aiohttp import web
 from .manual_control import ManualControl
 from .ipc import Client
@@ -11,6 +12,8 @@ class ManualRoutes:
         self.clients = {arm: Client(native_socket, timeout_s=15) for arm in self.arms} if native_socket else {}
         self.models = {}
         self.step_locks = {}
+        self.projections = {}
+        self.projection_locks = {}
         self.observer = (TrajectoryObserver(native_socket, trajectory_states, self.model)
                          if native_socket and trajectory_states is not None else None)
 
@@ -20,6 +23,24 @@ class ManualRoutes:
         if arm not in self.models:
             self.models[arm] = ManualControl(self.arms[arm])
         return self.models[arm]
+
+    async def project_trajectory(self, arm, plan):
+        positions=plan.pop('positions')
+        openings=plan.pop('gripper_percentages', None)
+        key=(plan['scope'], plan['revision'])
+        async with self.projection_locks.setdefault(arm, asyncio.Lock()):
+            cached=self.projections.get(arm)
+            if cached and cached[0]==key:
+                return cached[1]
+            model=self.model(arm)
+            def project():
+                result=model.trajectory_tcp(positions)
+                if plan.get('operation_type')=='TRAJECTORY' and plan.get('path_space')=='joint':
+                    result['waypoint_poses']=model.waypoint_poses(positions, openings)
+                return result
+            result=await asyncio.to_thread(project)
+            self.projections[arm]=(key,result)
+            return result
 
     async def trajectory(self, request):
         arm = request.match_info['arm']
@@ -38,8 +59,7 @@ class ManualRoutes:
             plan = await asyncio.to_thread(native.call, 'trajectory_path', arm_id=arm,
                                            scope=scope, known_revision=known)
             if plan['state'] == 'active':
-                positions = plan.pop('positions')
-                plan.update(await asyncio.to_thread(self.model(arm).trajectory_tcp, positions))
+                plan.update(await self.project_trajectory(arm, plan))
                 # FK runs outside the motor-owner lock. Discard the result if
                 # the operation ended or the admitted stream path was replaced.
                 checked = await asyncio.to_thread(native.call, 'trajectory_path', arm_id=arm,
@@ -50,9 +70,13 @@ class ManualRoutes:
                 model = self.model(arm)
                 plan.update(frame_id=model.frame, tcp_frame=model.tcp)
                 observed = self.observer.view(arm, scope, plan['revision']) if self.observer else {
-                    'measured_segments_m': [], 'reference_geometry': None}
+                    'measured_segments_m': [], 'reference_geometry': None, 'reached_waypoint_indices': []}
                 plan.update(observed)
-            return web.json_response(plan, headers={'Cache-Control': 'no-store'})
+            text = await asyncio.to_thread(json.dumps, plan, separators=(',', ':'))
+            response = web.Response(text=text, content_type='application/json', zlib_executor_size=8192,
+                                    headers={'Cache-Control':'no-store', 'Vary':'Accept-Encoding'})
+            response.enable_compression()
+            return response
         except (OSError, EOFError) as exc:
             raise web.HTTPServiceUnavailable(text='Native trajectory is unavailable') from exc
         except (KeyError, TypeError, ValueError) as exc:

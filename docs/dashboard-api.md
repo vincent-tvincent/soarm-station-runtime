@@ -242,7 +242,9 @@ resume an earlier operation.
 ## Active trajectory in the arm pose view
 
 The **Planned path** line in the Operations pose view samples the native
-controller's admitted joint trajectory using the configured URDF. The hollow
+controller's admitted joint trajectory using the configured URDF. Joint-only
+trajectories show outstanding target arm poses and offer the FK-derived line
+as an option. Cartesian trajectories can show their admitted path after IK. The hollow
 circle marks its final TCP position. The line follows the active arm even when
 another browser or an API client submitted the operation. Cartesian plans
 appear after IK and trajectory admission. A hold, cancellation or completion
@@ -273,3 +275,22 @@ per arm and current path revision. Invalid or unavailable feedback and gaps
 over 0.5 seconds break the measured line. Completion, Hold and path replacement
 retire the old observations. The trail starts with observations actually
 acquired by this dashboard instance. No recording or motion grant is created.
+
+For a raw joint-space TRAJECTORY, the full response also includes
+`waypoint_poses` in admitted order. Each entry has a zero-based `index`,
+a body-to-TCP polyline `points_m`, and optional `jaw_points_m` for the
+moving jaw branch. Both polylines use the planned path's base frame. The
+seed pose is excluded. Skeletons are computed once per cached revision;
+known-revision responses omit this geometry. HTTP compression is negotiated.
+
+The dynamic `reached_waypoint_indices` contains only waypoint indices whose
+measured named body joints were all within their configured tolerances.
+The raw ROS JointTrajectory commands body joints only. The preserved gripper
+opening is used to draw the target jaw, and does not gate waypoint arrival.
+The native segment count bounds eligibility. A sample acquired before the
+dashboard observed a segment become eligible cannot retire its target. A
+fresh sample can complete an earlier observed waypoint even when the plant
+lags across multiple segment boundaries. A later measured hit supersedes
+any earlier unresolved candidates. One sample certifies at most one occurrence. Entirely missed segments,
+telemetry gaps and wall-clock progress do not remove target poses. Completion,
+cancellation, Hold and path replacement retire the old set.
