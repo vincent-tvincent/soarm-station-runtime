@@ -64,6 +64,30 @@ function view(measured,target) {
   });
 }
 
+test('base-plane grid uses 2.5 cm cells and 10 cm majors that stay aligned through orbit and zoom', t => {
+  documentFixture(t);
+  const owner = view(null, null);
+  function render() {
+    owner.svg.replaceChildren();
+    owner.drawFloorGrid();
+    const [minor, major] = owner.svg.children;
+    assert.equal(owner.svg.children.length, 2);
+    assert.equal(minor.attributes.d.split('M').length - 1, 60);
+    assert.equal(major.attributes.d.split('M').length - 1, 22);
+    for (const [y, path] of [[0.025, minor], [0.1, major], [0, major]]) {
+      const start = owner.project([-.5, y, 0]), end = owner.project([.5, y, 0]);
+      const line = 'M' + start.x + ',' + start.y + 'L' + end.x + ',' + end.y;
+      assert.ok(path.attributes.d.includes(line));
+    }
+    return minor;
+  }
+  const initial = render();
+  owner.zoom = 1.7;
+  assert.equal(render(), initial);
+  owner.yaw += .6;
+  assert.notEqual(render().attributes.d, initial.attributes.d);
+});
+
 test('connector tooltips keep the 3D distance when orbit changes the displayed separation', t => {
   documentFixture(t);
   const owner=view(pose([joint('elbow',[0,0,0])]),pose([joint('elbow',[.003,0,.004])]));

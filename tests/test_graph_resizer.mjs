@@ -14,6 +14,7 @@ class Element {
   addEventListener(name,fn){this.listeners.set(name,fn);}
   removeEventListener(name,fn){if(this.listeners.get(name)===fn)this.listeners.delete(name);}
   setPointerCapture(id){this.captured.add(id);}
+  hasPointerCapture(id){return this.captured.has(id);}
   releasePointerCapture(id){this.captured.delete(id);}
   focus(){this.focused=true;}
   emit(type,values={}) {
@@ -51,7 +52,7 @@ test('upward dragging grows the list, clamps its limits, and saves only on relea
   const{resizer,main,handle,writes}=setup();
   const down=handle.emit('pointerdown');
   assert.equal(down.prevented,true);assert.equal(handle.focused,true);assert.ok(handle.captured.has(1));
-  assert.equal(main.classList.contains('is-resizing-interfaces'),true);
+  assert.equal(main.classList.contains('is-resizing'),true);
   handle.emit('pointermove',{clientY:400});assert.equal(resizer.size.height,252);
   assert.equal(main.properties.get('--graph-interface-height'),'252px');
   handle.emit('pointermove',{clientY:-1000});assert.equal(resizer.size.height,350);
@@ -60,7 +61,7 @@ test('upward dragging grows the list, clamps its limits, and saves only on relea
   handle.emit('pointerup');
   assert.deepEqual(writes,[[GRAPH_INTERFACE_PANE.storageKey,'100']]);
   assert.equal(resizer.drag,null);assert.equal(handle.captured.size,0);
-  assert.equal(main.classList.contains('is-resizing-interfaces'),false);
+  assert.equal(main.classList.contains('is-resizing'),false);
 });
 
 test('unrelated pointers cannot resize or finish a drag and cancellation restores the saved preference',()=>{
@@ -118,7 +119,7 @@ test('unavailable browser storage does not disable resizing and disposal removes
   handle.emit('pointerdown');handle.emit('pointermove',{clientY:450});
   resizer.dispose();assert.equal(resizer.size.height,152);
   assert.equal(resizer.observer.disconnected,true);assert.equal(handle.listeners.size,0);
-  assert.equal(handle.captured.size,0);assert.equal(main.classList.contains('is-resizing-interfaces'),false);
+  assert.equal(handle.captured.size,0);assert.equal(main.classList.contains('is-resizing'),false);
   main.clientHeight=1000;resizer.observer.callback();assert.equal(resizer.size.height,152);
 });
 

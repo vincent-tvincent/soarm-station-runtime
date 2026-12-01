@@ -30,6 +30,7 @@ class Box extends Events {
   append(child) {this.insertBefore(child,null);}
   setAttribute(k,v) {this.attributes[k]=String(v);}
   getBoundingClientRect() {return {width:this.width,height:this.height};}
+  focus(){this.ownerDocument.activeElement=this;}
   setPointerCapture(id){this.captured=id;}
   hasPointerCapture(id){return this.captured===id;}
   releasePointerCapture(){this.captured=null;}
@@ -40,20 +41,24 @@ function fixture() {
   const doc={defaultView:{matchMedia:()=>media,ResizeObserver:class {constructor(fn){observer=fn;}observe(){}}},
     createElement:()=>new Box(doc)};
   const workspace=new Box(doc), visuals=new Box(doc,1014,700), handle=new Box(doc,14,18);
-  const split=new Box(doc),controls=new Box(doc),pose=new Box(doc),next=new Box(doc),header=new Box(doc);
-  split.closest=()=>workspace;pose.querySelector=()=>header;
-  split.append(controls);split.append(pose);split.append(next);pose.append(header);
+  const split=new Box(doc),controls=new Box(doc),pose=new Box(doc),next=new Box(doc);
+  const viewport = new Box(doc), stage = new Box(doc);
+  split.closest = () => workspace;
+  pose.querySelector = selector => selector === '.fk-viewport' ? viewport : null;
+  split.append(controls);split.append(pose);split.append(next);
+  pose.append(viewport);
+  viewport.append(stage);
   mountFKDock(visuals,pose,handle);
-  const toggle=header.children[0];
-  return {workspace,visuals,handle,split,controls,pose,next,header,toggle,media,resize:observer};
+  const toggle=viewport.children[1];
+  return {workspace,visuals,handle,split,controls,pose,next,viewport,stage,toggle,media,resize:observer};
 }
 
 test('dock moves the same pose and toggle, then restores the exact sibling slot',()=>{
-  const {workspace,visuals,handle,split,controls,pose,next,header,toggle}=fixture();
+  const {workspace,visuals,handle,split,controls,pose,next,viewport,stage,toggle}=fixture();
   toggle.emit('click');
   assert.deepEqual(split.children,[controls,next]);
   assert.equal(pose.parentElement,visuals);
-  assert.equal(header.children[0],toggle);
+  assert.deepEqual(viewport.children,[stage,toggle],'the button overlays the stage outside its orbit gesture handlers');
   assert.ok(workspace.classes.has('fk-docked'));
   assert.equal(toggle.attributes['aria-pressed'],'true');
   assert.equal(handle.hidden,false);
@@ -73,7 +78,8 @@ test('primary pointer and keyboard transfer only the shared span, with clamp and
   assert.equal(visuals.css.get('--camera-track'),'550px');
   const event=(type,id,x,extras={})=>handle.emit(type,{pointerId:id,button:0,clientX:x,...extras});
   event('pointerdown',1,550,{button:2});assert.equal(handle.captured,undefined);
-  event('pointerdown',5,550);event('pointermove',2,400);
+  event('pointerdown',5,550);assert.equal(handle.ownerDocument.activeElement,handle);
+  event('pointermove',2,400);
   assert.equal(handle.attributes['aria-valuenow'],'550');
   event('pointermove',5,680);assert.equal(handle.attributes['aria-valuenow'],'680');
   event('pointerup',5,680);assert.equal(handle.captured,null);

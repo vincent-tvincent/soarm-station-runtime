@@ -281,6 +281,81 @@ export function packEqualCameras({
   return rects;
 }
 
+// Both workspace splits use this handle. Their owning views supply size limits
+// and preferences because one resizes the first pane and the other the last.
+export class PaneSeparator {
+  constructor(handle, {host, measure, setSize, restore, commit, reset, direction = 1}) {
+    this.handle = handle;
+    this.host = host;
+    this.measure = measure;
+    this.setSize = setSize;
+    this.restore = restore;
+    this.commit = commit;
+    this.reset = reset;
+    this.direction = direction;
+    this.drag = null;
+    this.listeners = {
+      pointerdown: event => this.start(event),
+      pointermove: event => this.move(event),
+      pointerup: event => this.endPointer(event, false),
+      pointercancel: event => this.endPointer(event, true),
+      lostpointercapture: event => this.endPointer(event, true),
+      keydown: event => this.key(event),
+    };
+    for (const [type, listener] of Object.entries(this.listeners)) handle.addEventListener(type, listener);
+  }
+  start(event) {
+    if (this.drag || event.button !== 0 || event.isPrimary === false) return;
+    const state = this.measure();
+    if (!state || !state.max) return;
+    const axis = state.orientation === 'vertical' ? 'clientX' : 'clientY';
+    event.preventDefault();
+    event.stopPropagation();
+    this.handle.focus({preventScroll:true});
+    this.drag = {id:event.pointerId, axis, start:event[axis], state};
+    this.host.classList.add('is-resizing');
+    this.handle.setPointerCapture(event.pointerId);
+  }
+  move(event) {
+    if (!this.drag || event.pointerId !== this.drag.id) return;
+    event.preventDefault();
+    const {axis, start, state} = this.drag;
+    this.setSize(state.size + (event[axis] - start) * this.direction);
+  }
+  endPointer(event, cancel) {
+    if (event.pointerId === this.drag?.id) this.finish(cancel);
+  }
+  finish(cancel) {
+    if (!this.drag) return;
+    const {id, state} = this.drag;
+    this.drag = null;
+    this.host.classList.remove('is-resizing');
+    if (cancel) this.restore(state);
+    else this.commit?.();
+    if (this.handle.hasPointerCapture(id)) this.handle.releasePointerCapture(id);
+  }
+  key(event) {
+    if (this.drag || event.altKey || event.ctrlKey || event.metaKey) return;
+    const state = this.measure();
+    if (!state || !state.max) return;
+    const arrows = state.orientation === 'vertical' ? ['ArrowLeft','ArrowRight'] : ['ArrowUp','ArrowDown'];
+    const step = (event.shiftKey ? 60 : 20) * this.direction;
+    const sizes = {[arrows[0]]:state.size-step, [arrows[1]]:state.size+step, Home:state.min, End:state.max};
+    if (!Object.hasOwn(sizes, event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === 'Home' && this.reset) this.reset();
+    else {
+      this.setSize(sizes[event.key]);
+      this.commit?.();
+    }
+  }
+  dispose() {
+    this.finish(true);
+    for (const [type, listener] of Object.entries(this.listeners)) this.handle.removeEventListener(type, listener);
+  }
+}
+
 // Resize the visual panes within the existing Observation grid track. The
 // Operator panel always uses its original outer-grid track.
 export function mountFKDock(visuals, pose, divider) {
@@ -291,15 +366,14 @@ export function mountFKDock(visuals, pose, divider) {
   const toggle = doc.createElement('button');
   toggle.type = 'button';
   toggle.id = 'fk-dock-toggle';
-  toggle.className = 'text-button';
+  toggle.className = 'primary';
   toggle.setAttribute('aria-controls', 'manual-fk');
-  pose.querySelector('.panel-subheading').append(toggle);
+  pose.querySelector('.fk-viewport').append(toggle);
 
   const narrow = doc.defaultView.matchMedia('(max-width: 719px)');
   // Keep horizontal and vertical choices independent as the screen rotates.
   const preferred = {vertical: .55, horizontal: .5};
   let docked = false;
-  let drag = null;
 
   function metrics() {
     const stacked = narrow.matches;
@@ -327,15 +401,19 @@ export function mountFKDock(visuals, pose, divider) {
     preferred[orientation] = Math.max(min, Math.min(max, size)) / space;
     reflow();
   }
-  function finish(cancelled) {
-    if (!drag) return;
-    const {id, orientation, originalShare} = drag;
-    drag = null;
-    if (cancelled) preferred[orientation] = originalShare;
-    if (divider.hasPointerCapture(id)) divider.releasePointerCapture(id);
-    visuals.classList.remove('is-resizing');
-    reflow();
-  }
+  const separator = new PaneSeparator(divider, {
+    host: visuals,
+    measure: () => {
+      if (!docked) return null;
+      const state = metrics();
+      return {...state, originalShare:preferred[state.orientation]};
+    },
+    setSize: resize,
+    restore: state => {
+      preferred[state.orientation] = state.originalShare;
+      reflow();
+    },
+  });
   function updateToggle() {
     toggle.textContent = docked ? 'Return' : 'Dock';
     const label = docked ? 'Return arm pose to operator panel' : 'Dock arm pose';
@@ -349,7 +427,7 @@ export function mountFKDock(visuals, pose, divider) {
     if (event.key === ' ' || event.key === 'Enter') event.stopPropagation();
   });
   toggle.addEventListener('click', () => {
-    finish(false);
+    separator.finish(false);
     docked = !docked;
     const parent = docked ? visuals : home;
     const before = docked ? null : nextAtHome;
@@ -366,36 +444,6 @@ export function mountFKDock(visuals, pose, divider) {
     updateToggle();
   });
 
-  divider.addEventListener('pointerdown', event => {
-    if (!docked || drag || event.button !== 0 || event.isPrimary === false) return;
-    const {orientation, size} = metrics();
-    const axis = orientation === 'vertical' ? 'clientX' : 'clientY';
-    drag = {id:event.pointerId, axis, start:event[axis], size, orientation, originalShare:preferred[orientation]};
-    event.preventDefault();
-    divider.setPointerCapture(event.pointerId);
-    visuals.classList.add('is-resizing');
-  });
-  divider.addEventListener('pointermove', event => {
-    if (!drag || event.pointerId !== drag.id) return;
-    event.preventDefault();
-    resize(drag.size + event[drag.axis] - drag.start);
-  });
-  for (const type of ['pointerup','pointercancel','lostpointercapture']) {
-    divider.addEventListener(type, event => {
-      if (drag && event.pointerId === drag.id) finish(type !== 'pointerup');
-    });
-  }
-  divider.addEventListener('keydown', event => {
-    if (!docked || event.altKey || event.ctrlKey || event.metaKey) return;
-    const {orientation, size, min, max} = metrics();
-    const arrows = orientation === 'vertical' ? ['ArrowLeft','ArrowRight'] : ['ArrowUp','ArrowDown'];
-    const step = event.shiftKey ? 60 : 20;
-    const sizes = {[arrows[0]]:size-step, [arrows[1]]:size+step, Home:min, End:max};
-    if (!Object.hasOwn(sizes, event.key)) return;
-    event.preventDefault();
-    event.stopPropagation();
-    resize(sizes[event.key]);
-  });
-  narrow.addEventListener('change', () => {finish(true); reflow();});
+  narrow.addEventListener('change', () => {separator.finish(true); reflow();});
   new doc.defaultView.ResizeObserver(reflow).observe(visuals);
 }

@@ -32,13 +32,14 @@ raw servo load is not labeled as amperes.
 **Active operation** sits directly above the per-motor monitor in Status.
 It stays visible when switching to Control or Payload.
 
-In **Arm pose**, select **Dock** in the panel corner to move the live FK
-view between Observation and the operator controls. Drag the divider to
+In **Arm pose**, select the black **Dock** button in the upper-right corner
+of the 3D view to move it between Observation and the operator controls. Drag the divider to
 share the available width between the cameras and arm. On narrow screens
 the views stack and the divider adjusts their heights. You can also focus
 the divider and use the arrow keys. Select **Return** in the same corner
 to restore the panel. The current view and trajectory stay in place as
-you switch layouts.
+you switch layouts. The floor grid covers a 1 m square centered on the arm
+base, with a line every 2.5 cm and a darker line every 10 cm.
 
 During joint and Cartesian trajectories, **Planned path** appears
 automatically. **Measured path** traces the gripper from encoder readings.

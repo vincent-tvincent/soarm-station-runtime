@@ -1,3 +1,5 @@
+import { PaneSeparator } from "./camera-layout.js";
+
 // Independent, data-driven ROS graph renderer. No robot names or hardware roles.
 const $ = (id) => document.getElementById(id),
   NS = "http://www.w3.org/2000/svg";
@@ -97,7 +99,7 @@ export function interfacePaneHeight(value,availableHeight) {
 export class GraphInterfaceResizer {
   constructor({main,canvas,pane,handle,storage,ResizeObserverClass=globalThis.ResizeObserver}) {
     this.main=main;this.canvas=canvas;this.pane=pane;this.handle=handle;
-    this.drag=null;this.disposed=false;this.listeners=[];
+    this.disposed=false;
     try{this.storage=storage??globalThis.localStorage;}catch{}
     let saved;try{saved=this.storage?.getItem(GRAPH_INTERFACE_PANE.storageKey);}catch{}
     this.preferredHeight=preferredInterfaceHeight(saved);
@@ -106,18 +108,27 @@ export class GraphInterfaceResizer {
       'aria-keyshortcuts':'ArrowUp ArrowDown Home End',
       title:'Drag up to enlarge the interface list. Up/Down: 20 px; Shift: 60 px; Home: reset; End: maximum.'}))
       handle.setAttribute(key,value);
-    this.listen('pointerdown',event=>this.start(event));
-    this.listen('pointermove',event=>this.move(event));
-    this.listen('pointerup',event=>this.finish(event));
-    this.listen('pointercancel',event=>this.finish(event,true));
-    this.listen('lostpointercapture',event=>this.finish(event,true));
-    this.listen('keydown',event=>this.key(event));
+    this.separator = new PaneSeparator(handle, {
+      host: main,
+      direction: -1,
+      measure: () => this.reflow() && {
+        orientation:'horizontal', size:this.size.height, min:this.size.min, max:this.size.max,
+        preferred:this.preferredHeight,
+      },
+      setSize: value => this.setHeight(Math.max(this.size.min, Math.min(this.size.max, value))),
+      restore: state => this.setHeight(state.preferred),
+      commit: () => this.setHeight(this.size.height, {persist:true}),
+      reset: () => {
+        this.setHeight(GRAPH_INTERFACE_PANE.defaultHeight);
+        try { this.storage?.removeItem(GRAPH_INTERFACE_PANE.storageKey); } catch {}
+      },
+    });
     this.observer=new ResizeObserverClass(()=>this.reflow());
     this.observer.observe(main);
     for(const child of main.children)if(child!==canvas && child!==pane)this.observer.observe(child);
     this.reflow();
   }
-  listen(type,listener) { this.handle.addEventListener(type,listener);this.listeners.push([type,listener]); }
+  get drag() { return this.separator.drag; }
   reflow() {
     if(this.disposed || this.main.clientHeight<=0)return false;
     const fixed=Array.from(this.main.children).filter(child=>child!==this.canvas && child!==this.pane)
@@ -133,47 +144,10 @@ export class GraphInterfaceResizer {
     this.preferredHeight=preferredInterfaceHeight(value);this.reflow();
     if(persist)try{this.storage?.setItem(GRAPH_INTERFACE_PANE.storageKey,String(this.preferredHeight));}catch{}
   }
-  start(event) {
-    if(this.disposed || this.drag || event.button!==0 || event.isPrimary===false || !this.reflow() || !this.size.max)return;
-    event.preventDefault();event.stopPropagation();this.handle.focus({preventScroll:true});
-    this.drag={id:event.pointerId,y:event.clientY,height:this.size.height,preferred:this.preferredHeight};
-    this.main.classList.add('is-resizing-interfaces');
-    try{this.handle.setPointerCapture(event.pointerId);}catch{}
-  }
-  move(event) {
-    if(!this.drag || event.pointerId!==this.drag.id)return;
-    event.preventDefault();
-    const requested=this.drag.height+this.drag.y-event.clientY;
-    this.setHeight(Math.max(this.size.min,Math.min(this.size.max,requested)));
-  }
-  finish(event,cancel=false) {
-    if(!this.drag || event.pointerId!==this.drag.id)return;
-    const drag=this.drag;this.drag=null;
-    this.main.classList.remove('is-resizing-interfaces');
-    if(cancel)this.setHeight(drag.preferred);
-    else this.setHeight(this.size.height,{persist:true});
-    try{this.handle.releasePointerCapture(drag.id);}catch{}
-  }
-  key(event) {
-    if(this.disposed || this.drag || event.ctrlKey || event.metaKey || event.altKey || !this.reflow() || !this.size.max)return;
-    const step=event.shiftKey?GRAPH_INTERFACE_PANE.largeStep:GRAPH_INTERFACE_PANE.step;
-    let value;
-    if(event.key==='ArrowUp')value=this.size.height+step;
-    else if(event.key==='ArrowDown')value=this.size.height-step;
-    else if(event.key==='End')value=this.size.max;
-    else if(event.key==='Home')value=GRAPH_INTERFACE_PANE.defaultHeight;
-    else return;
-    event.preventDefault();event.stopPropagation();
-    if(event.key==='Home') {
-      this.setHeight(value);
-      try{this.storage?.removeItem(GRAPH_INTERFACE_PANE.storageKey);}catch{}
-    } else this.setHeight(Math.max(this.size.min,Math.min(this.size.max,value)),{persist:true});
-  }
   dispose() {
-    if(this.drag)this.finish({pointerId:this.drag.id},true);
-    this.disposed=true;this.observer.disconnect();
-    for(const [type,listener] of this.listeners)this.handle.removeEventListener(type,listener);
-    this.listeners=[];
+    this.separator.dispose();
+    this.disposed=true;
+    this.observer.disconnect();
   }
 }
 export function graphStructureSignature(graph) {
