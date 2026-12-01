@@ -241,7 +241,7 @@ resume an earlier operation.
 
 ## Active trajectory in the arm pose view
 
-The **Active TCP path** line in the Operations pose view samples the native
+The **Planned path** line in the Operations pose view samples the native
 controller's admitted joint trajectory using the configured URDF. The hollow
 circle marks its final TCP position. The line follows the active arm even when
 another browser or an API client submitted the operation. Cartesian plans

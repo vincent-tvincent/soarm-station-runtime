@@ -167,7 +167,7 @@ export class FKView {
     this.yaw = -0.68;
     this.pitch = 0.42;
     this.zoom = 1;
-    element.innerHTML = `<div class="panel-subheading"><h3>Arm pose</h3><div class="fk-jacobian" id="ik-mobility" title="Measured arm conditioning: 0 = singular; nearer 1 = more balanced motion."><span>Conditioning</span><strong id="ik-conditioning-value">—</strong><span id="ik-mobility-detail" class="sr-only">Measured pose</span></div><button type="button" class="text-button" data-reset>Reset view</button></div><div class="fk-stage" tabindex="0" aria-label="Arm pose. Drag to orbit, scroll to zoom, double-click to reset."><svg viewBox="0 0 420 300" role="img" aria-label="Measured robot joint positions"></svg><span class="fk-empty">Waiting for measured pose</span></div><div class="fk-legend"><span>— Measured</span><span class="muted">┄ Target</span><span class="fk-path-key" hidden style="color:${TRAJECTORY_COLOR}">━ Active TCP path</span><span class="fk-warning-key">● Tracking warning</span><span class="fk-alert-key">● Fault / stall</span><span style="display:inline-flex;align-items:center;gap:4px"><svg width="18" height="10" viewBox="0 0 18 10" aria-hidden="true"><line x1="0" y1="5" x2="18" y2="5" stroke="${DIFFERENCE_COLOR}" stroke-width="1.1" stroke-dasharray="3 4"/></svg>Position difference</span></div><div class="fk-readout"></div><p class="detail-note fk-status">Drag to orbit · scroll to zoom</p>`;
+    element.innerHTML = `<div class="panel-subheading"><h3>Arm pose</h3><div class="fk-jacobian" id="ik-mobility" title="Measured arm conditioning: 0 = singular; nearer 1 = more balanced motion."><span>Conditioning</span><strong id="ik-conditioning-value">—</strong><span id="ik-mobility-detail" class="sr-only">Measured pose</span></div><button type="button" class="text-button" data-reset>Reset view</button></div><div class="fk-stage" tabindex="0" aria-label="Arm pose. Drag to orbit, scroll to zoom, double-click to reset."><svg viewBox="0 0 420 300" role="img" aria-label="Measured robot joint positions"></svg><span class="fk-empty">Waiting for measured pose</span></div><div class="fk-legend"><span>— Measured</span><span class="muted fk-target-key">┄ Target</span><span class="fk-path-key" hidden style="color:${TRAJECTORY_COLOR}">━ Planned path</span><span class="fk-warning-key">● Tracking warning</span><span class="fk-alert-key">● Fault / stall</span><span class="fk-difference-key" style="display:inline-flex;align-items:center;gap:4px"><svg width="18" height="10" viewBox="0 0 18 10" aria-hidden="true"><line x1="0" y1="5" x2="18" y2="5" stroke="${DIFFERENCE_COLOR}" stroke-width="1.1" stroke-dasharray="3 4"/></svg>Position difference</span></div><div class="fk-readout"></div><p class="detail-note fk-status">Drag to orbit · scroll to zoom</p>`;
     this.svg = element.querySelector("svg");
     this.stage = element.querySelector(".fk-stage");
     const reset = () => {
@@ -244,7 +244,7 @@ export class FKView {
     this.draw();
   }
   update(geometry, target, motors, stale = false, overlayLabel = "Target",observation = {}) {
-    this.element.querySelector(".fk-legend span:nth-child(2)").textContent =
+    this.element.querySelector(".fk-target-key").textContent =
       "┄ " + overlayLabel;
     this.geometry = geometry;
     this.target = target;
@@ -350,11 +350,14 @@ export class FKView {
     const plan = this.geometry && this.trajectory &&
       this.trajectory.frame_id === this.geometry.frame_id && this.trajectory.tcp_frame === this.geometry.tcp?.frame
       ? this.trajectory : null;
+    // The manual/leader draft belongs to its input panel, not to the admitted
+    // path. Keep the draft ready for display once the running path clears.
+    const comparisonTarget = this.trajectory ? null : this.target;
     const planned = plan ? plan.points_m.map(point => this.project(point)) : [];
     const points = [
       ...planned,
       this.project([0, 0, 0]),
-      ...[this.geometry, this.target]
+      ...[this.geometry, comparisonTarget]
         .filter(Boolean)
         .flatMap((g) =>
           g.segments.flatMap((s) => [
@@ -392,8 +395,11 @@ export class FKView {
     }
     this.drawAxes(baseAxes, "base");
     // Difference lines sit behind the existing arm strokes and joint markers.
-    this.drawPositionDifferences();
-    this.element.querySelector('.fk-path-key').hidden = !plan;
+    if (comparisonTarget) this.drawPositionDifferences();
+    this.element.querySelector('.fk-target-key').hidden = !!this.trajectory;
+    this.element.querySelector('.fk-difference-key').hidden = !!this.trajectory;
+    const pathKey = this.element.querySelector('.fk-path-key');
+    pathKey.hidden = !plan;
     if (plan) {
       const line = node('polyline', {
         points:planned.map(p=>`${p.x},${p.y}`).join(' '), fill:'none', stroke:TRAJECTORY_COLOR,
@@ -401,7 +407,7 @@ export class FKView {
         class:'fk-planned-trajectory',
       });
       const title = node('title');
-      title.textContent = `Active TCP path · ${plan.waypoint_count} admitted waypoint${plan.waypoint_count===1?'':'s'}`;
+      title.textContent = `Planned path · ${plan.waypoint_count} waypoint${plan.waypoint_count===1?'':'s'}`;
       line.append(title);
       this.svg.append(line);
       const end = planned.at(-1);
@@ -450,7 +456,7 @@ export class FKView {
         this.svg.append(c);
       }
     };
-    drawGeometry(this.target, true);
+    drawGeometry(comparisonTarget, true);
     drawGeometry(this.geometry, false);
     this.drawAxes(eeAxes, "ee");
     this.element.querySelector(".fk-empty").hidden = !!this.geometry;

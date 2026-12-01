@@ -141,9 +141,33 @@ test('active native TCP path uses the measured view projection, orbits, and clea
   owner.setTrajectory(plan);
   assert.ok(overlay());assert.equal(elements.get('.fk-path-key').hidden,false);
   const before=overlay().attributes.points;
+  assert.equal(overlay().children[0].textContent,'Planned path · 2 waypoints');
   owner.yaw+=.6;owner.draw();assert.notEqual(overlay().attributes.points,before);
   owner.setTrajectory({...plan,tcp_frame:'other'});assert.equal(overlay(),undefined);
   owner.setTrajectory({...plan,frame_id:'other'});assert.equal(overlay(),undefined);
   owner.setTrajectory(plan);owner.setTrajectory(null);assert.equal(overlay(),undefined);
   assert.equal(elements.get('.fk-path-key').hidden,true);
+});
+
+test('running path hides a distant manual draft, its difference lines and its impact on camera bounds', t=>{
+  documentFixture(t);
+  const geometry = p=>({...pose([joint('elbow',p)]),position_m:p,tcp:{position_m:p,frame:'tip'},
+    rotation_matrix:[[1,0,0],[0,1,0],[0,0,1]],segments:[{from:'base',to:'elbow',start_m:[0,0,0],end_m:p}]});
+  const measured=geometry([.35,.03,.2]),draft=geometry([-1.1,.8,.62]);
+  const owner=view(measured,draft), elements=new Map();
+  owner.element={querySelector(key){if(!elements.has(key))elements.set(key,new Element());return elements.get(key);}};
+  owner.issues=new JointIssueColors();
+  const hasDraft=()=>owner.svg.children.some(n=>n.attributes['stroke-dasharray']==='5 5');
+  const hasDifference=()=>owner.svg.children.some(n=>n.attributes.class==='fk-position-difference');
+  owner.draw();assert.ok(hasDraft() && hasDifference());
+  owner.setTrajectory({frame_id:'arm_base',tcp_frame:'tip',waypoint_count:2,points_m:[[.35,.03,.2],[.38,.05,.23],[.39,.06,.24]]});
+  const planBounds=owner.svg.attributes.viewBox;
+  assert.equal(hasDraft(),false);assert.equal(hasDifference(),false);
+  assert.equal(elements.get('.fk-target-key').hidden,true);assert.equal(elements.get('.fk-difference-key').hidden,true);
+  assert.ok(owner.svg.children.some(n=>n.attributes.class==='fk-planned-trajectory'));
+  owner.target=geometry([3.,2.,1.]);owner.draw();
+  assert.equal(owner.svg.attributes.viewBox,planBounds,'draft must not shrink the measured/plan view');
+  owner.setTrajectory(null);assert.ok(hasDraft() && hasDifference());
+  assert.equal(elements.get('.fk-target-key').hidden,false);assert.equal(elements.get('.fk-difference-key').hidden,false);
+  assert.notEqual(owner.svg.attributes.viewBox,planBounds);
 });
