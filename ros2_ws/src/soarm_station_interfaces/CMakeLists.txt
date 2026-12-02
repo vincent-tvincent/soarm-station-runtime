@@ -24,6 +24,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
 "msg/CameraReference.msg"
 "msg/Observation.msg"
 "msg/ObservationCameraFrame.msg"
+"msg/SynchronizedCameraFrames.msg"
 "msg/ObservationSnapshot.msg"
 "msg/WorkflowStatus.msg"
 "msg/WorkflowDecision.msg"
