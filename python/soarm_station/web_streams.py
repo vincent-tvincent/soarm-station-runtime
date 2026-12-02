@@ -17,6 +17,22 @@ def requested_preview_size(query):
     return PREVIEW_SIZES[size]
 
 
+def fit_preview_frame(frame, size):
+    """Fit a decoded BGR image inside a preview without changing its aspect ratio."""
+    import cv2
+    height, width = frame.shape[:2]
+    out_width, out_height = size
+    if (width, height) == size:
+        return frame
+    scale = min(out_width / width, out_height / height)
+    w, h = min(out_width, max(1, round(width * scale))), min(out_height, max(1, round(height * scale)))
+    resized = cv2.resize(frame, (w, h), interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR)
+    dx, dy = out_width - w, out_height - h
+    if dx or dy:
+        resized = cv2.copyMakeBorder(resized, dy//2, dy-dy//2, dx//2, dx-dx//2, cv2.BORDER_CONSTANT)
+    return resized
+
+
 def fixed_preview(data, size):
     """Keep the full field of view and return exactly the selected output size."""
     import cv2
@@ -24,16 +40,9 @@ def fixed_preview(data, size):
     frame = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
     if frame is None:
         return None
-    height, width = frame.shape[:2]
-    out_width, out_height = size
-    if (width, height) == size:
+    resized = fit_preview_frame(frame, size)
+    if resized is frame:
         return data
-    scale = min(out_width / width, out_height / height)
-    w, h = min(out_width, max(1, round(width * scale))), min(out_height, max(1, round(height * scale)))
-    resized = cv2.resize(frame, (w, h), interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR)
-    dx, dy = out_width - w, out_height - h
-    if dx or dy:
-        resized = cv2.copyMakeBorder(resized, dy//2, dy-dy//2, dx//2, dx-dx//2, cv2.BORDER_CONSTANT)
     ok, encoded = cv2.imencode('.jpg', resized, [cv2.IMWRITE_JPEG_QUALITY, 65])
     return encoded.tobytes() if ok else None
 

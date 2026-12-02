@@ -44,6 +44,29 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 
+function gatheredIce(peer, signal) {
+  return new Promise((resolve, reject) => {
+    const check = () => {
+      if (!signal.aborted && peer.iceGatheringState !== "complete") return;
+      peer.removeEventListener("icegatheringstatechange", check);
+      signal.removeEventListener("abort", check);
+      if (signal.aborted) reject(new StationError("Camera closed", "CANCELED"));
+      else resolve();
+    };
+    peer.addEventListener("icegatheringstatechange", check);
+    signal.addEventListener("abort", check);
+    check();
+  });
+}
+
+function udpCandidatesOnly(sdp) {
+  const lines = sdp.split(/\r?\n/);
+  const udp = /^a=candidate:\S+\s+\d+\s+udp\s/i;
+  if (!lines.some(line => udp.test(line)))
+    throw new StationError("No UDP camera address available", "UDP_UNAVAILABLE");
+  return lines.filter(line => !line.startsWith("a=candidate:") || udp.test(line)).join("\r\n");
+}
+
 export class StationClient {
   #token = "";
 
@@ -66,6 +89,8 @@ export class StationClient {
     this.env = {
       fetch: (...args) => g.fetch(...args),
       WebSocket: g.WebSocket,
+      RTCPeerConnection: g.RTCPeerConnection,
+      MediaStream: g.MediaStream,
       setTimeout: (...args) => g.setTimeout(...args),
       clearTimeout: (id) => g.clearTimeout(id),
       now: () => g.performance.now(),
@@ -213,7 +238,7 @@ export class StationClient {
     return url.href;
   }
 
-  async _request(path, body, token = this.#token) {
+  async _request(path, body, token = this.#token, signal) {
     const url = this._url(path);
     const encoded = body === undefined ? undefined : JSON.stringify(body);
     if (encoded && new TextEncoder().encode(encoded).length > 262144) {
@@ -223,6 +248,9 @@ export class StationClient {
       );
     }
     const controller = new AbortController();
+    const abort = () => controller.abort();
+    if (signal?.aborted) abort();
+    else signal?.addEventListener("abort", abort, { once:true });
     const entry = { controller, readOnly: body === undefined };
     this._requests.add(entry);
     let timedOut = false;
@@ -270,6 +298,7 @@ export class StationClient {
     } finally {
       this.env.clearTimeout(timer);
       this._requests.delete(entry);
+      signal?.removeEventListener("abort", abort);
     }
   }
   request(path, body) {
@@ -1584,6 +1613,7 @@ export class StationClient {
       closed: false,
       cancelDecode: null,
       snapshotRequest: null,
+      stopPeer: null,
       lastSourceTimeNs: null,
       socketFrames: 0,
       pending: null,
@@ -1598,7 +1628,8 @@ export class StationClient {
       lastReceivedAt: this.env.now(),
     };
     this._cameras.set(cameraId, camera);
-    this._openCameraSocket(camera);
+    if (typeof this.env.RTCPeerConnection === "function") void this._openCameraPeer(camera);
+    else this._openCameraSocket(camera);
     return () => {
       if (this._cameras.get(cameraId) === camera) this.closeCamera(cameraId);
     };
@@ -1610,6 +1641,75 @@ export class StationClient {
       this._cameras.get(camera.id) === camera
     );
   }
+  async _openCameraPeer(camera) {
+    const signaling = new AbortController();
+    let peer, track, timer, lastFrameAt = null;
+    const started = this.env.now();
+    const current = () => this._cameraWanted(camera) && !signaling.signal.aborted;
+    const close = () => {
+      camera.stopPeer = null;
+      signaling.abort();
+      this.env.clearTimeout(timer);
+      if (track) {
+        track.onended = null;
+        track.stop();
+      }
+      if (peer) {
+        peer.ontrack = peer.onconnectionstatechange = peer.oniceconnectionstatechange = null;
+        peer.close();
+      }
+    };
+    const fallback = reason => {
+      if (!current()) return;
+      close();
+      camera.onFrame({ cameraId:camera.id, state:"reconnecting", transport:"WebSocket", reason, retryInMs:0, url:null });
+      if (this._cameraWanted(camera)) this._openCameraSocket(camera);
+    };
+    const watch = () => {
+      if (!current()) return;
+      const remaining = lastFrameAt === null ? 12000 - (this.env.now() - started)
+        : 5000 - (this.env.now() - lastFrameAt);
+      if (remaining <= 0) fallback("UDP camera video timed out");
+      else timer = this.env.setTimeout(watch, remaining);
+    };
+
+    camera.stopPeer = close;
+    try {
+      peer = new this.env.RTCPeerConnection({iceServers:[]});
+      peer.onconnectionstatechange = peer.oniceconnectionstatechange = () => {
+        if (peer.connectionState === "failed" || peer.iceConnectionState === "failed")
+          fallback("UDP camera connection failed");
+      };
+      peer.ontrack = event => {
+        if (!current() || event.track.kind !== "video") return;
+        track = event.track;
+        track.onended = () => fallback("UDP camera video ended");
+        const stream = event.streams[0] || new this.env.MediaStream([track]);
+        camera.onFrame({
+          cameraId:camera.id, state:"stream", transport:"WebRTC", stream,
+          // The display reports local playout for the stall watchdog only.
+          onVideoFrame:() => { if (current()) lastFrameAt = this.env.now(); },
+          onPlaybackError:() => fallback("UDP camera video could not be displayed"),
+        });
+      };
+      watch();
+      peer.addTransceiver("video", {direction:"recvonly"});
+      const offer = await peer.createOffer();
+      if (!current()) return;
+      await peer.setLocalDescription(offer);
+      await gatheredIce(peer, signaling.signal);
+      if (!current()) return;
+      const body = {type:"offer", sdp:udpCandidatesOnly(peer.localDescription.sdp)};
+      if (camera.resolution) body.resolution = camera.resolution;
+      const answer = await this._request(`/api/cameras/${encodeURIComponent(camera.id)}/webrtc`, body, this.#token, signaling.signal);
+      if (!current()) return;
+      if (answer?.type !== "answer" || typeof answer.sdp !== "string")
+        throw new StationError("Invalid camera signaling answer", "INVALID_RESPONSE");
+      await peer.setRemoteDescription({type:"answer", sdp:udpCandidatesOnly(answer.sdp)});
+    } catch (error) {
+      fallback(error.message || "UDP camera unavailable");
+    }
+  }
   _openCameraSocket(camera) {
     if (!this._cameraWanted(camera)) return;
     camera.reconnectTimer = null;
@@ -1620,10 +1720,9 @@ export class StationClient {
     const epoch = ++camera.epoch;
     let ws;
     try {
-      const query = new URLSearchParams({ delivery: "latest" });
-      if (camera.resolution) query.set("resolution", camera.resolution);
+      const query = camera.resolution ? "?resolution=" + encodeURIComponent(camera.resolution) : "";
       ws = new this.env.WebSocket(
-        this._url(`/ws/camera/${encodeURIComponent(camera.id)}?${query}`, true),
+        this._url(`/ws/camera/${encodeURIComponent(camera.id)}${query}`, true),
         this._socketProtocols(),
       );
     } catch (error) {
@@ -1772,10 +1871,6 @@ export class StationClient {
         this._retryCamera(camera, "Camera JPEG decode failed: " + error.message);
     }
     if (camera.closed || camera.epoch !== epoch) return;
-    if (camera.ws?.readyState === 1) {
-      try { camera.ws.send("next"); }
-      catch { this._retryCamera(camera, "Camera connection interrupted"); }
-    }
     if (camera.pending) void this._cameraDecode(camera);
   }
 
@@ -1817,6 +1912,7 @@ export class StationClient {
     const camera = this._cameras.get(cameraId);
     if (!camera) return;
     camera.closed = true;
+    camera.stopPeer?.();
     camera.pending = null;
     this._cameras.delete(cameraId);
     this.env.clearTimeout(camera.reconnectTimer);

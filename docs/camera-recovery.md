@@ -83,16 +83,20 @@ camera in that browser. It offers 160×120, 320×240 (default), 480×360 and
 frame before sending it and adds black bars if the aspect ratio differs.
 ROS, recordings and policy consumers keep the configured native dimensions.
 
-The dashboard uses `?delivery=latest&resolution=320x240` (or the selected
-size) on each camera WebSocket. It requests a
-new frame after decoding the previous one. The server samples the latest JPEG
-at that point, so skipped capture frames do not build up in the viewer's queue.
-For clients requesting latest delivery without a fixed resolution, a decode
-acknowledgment taking more than 250 ms switches that viewer to a
-half-resolution JPEG preview for frames above 12 KB. Eight consecutive replies
-under 120 ms restore full detail. Capture, camera mapping and recording continue
-at their configured settings. Other WebSocket clients can retain the original
-continuous JPEG stream by omitting the query parameter.
+The dashboard negotiates a receive-only WebRTC video track per camera over
+authenticated HTTPS. ICE selects an available UDP path and DTLS-SRTP
+protects the media. The Pi creates video frames from its latest cached JPEG
+at the selected preview size. Chrome's caption reports displayed FPS,
+dimensions and the active transport. A new image can be sent as soon as it
+is available, independently of when the browser displays the preceding one.
+
+The gateway uses host ICE candidates on reachable interfaces, including the
+LAN or a private overlay. A Tailscale connection may itself use a relay.
+If a browser cannot establish UDP media or stops presenting video, the
+dashboard opens a push-only JPEG WebSocket at the same resolution. While
+decoding one JPEG it keeps only the newest pending image. The existing
+`delivery=latest` WebSocket mode is available to clients that explicitly
+request per-frame flow control.
 
 ## Browser preview connection recovery
 

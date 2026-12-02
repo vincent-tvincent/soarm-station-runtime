@@ -446,6 +446,26 @@ await client.connect(); // Optional token argument for bearer-only access.
 
 `startManual` seeds its initial target from measured state. Its returned promise means the transport opened, not that every target is already admitted; use operation events. This module is the dashboard client, not a separately versioned npm SDK. Native Python leader/JSON clients can inspect `python/soarm_station/operator.py`; that legacy CLI still requires `--ca` and `SOARM_STATION_TOKEN` in its environment even on trusted networks. The browser USB flow and optional server-side input hosts use the same gateway access policy. [Leader setup](leader-input.md)
 
+## Browser camera video over UDP
+
+Create an `RTCPeerConnection` with `iceServers: []` and add one video
+transceiver with `direction: "recvonly"`. Set the local offer, wait for ICE
+gathering to complete, and post the gathered SDP to
+`/api/cameras/{camera_id}/webrtc` using the same HTTPS access as the other
+camera routes.
+
+```json
+{"type":"offer","sdp":"<gathered SDP>","resolution":"320x240"}
+```
+
+Apply the returned `{"type":"answer","sdp":"..."}` as the remote description.
+Attach the received track to a muted, inline-playing video element. The four
+preview resolutions match the dashboard menu. An omitted resolution uses
+the source dimensions. The server sends video via DTLS-SRTP over ICE/UDP
+from its existing camera cache. Closing the peer releases the preview
+session. Existing single-camera JPEG, WSS and synchronized frame-set
+endpoints retain their separate delivery contracts.
+
 ## Cameras, graph and errors
 
 `GET /api/cameras/{id}.jpg` returns the cached JPEG with `X-Source-Time-Ns` and no-store caching. `/ws/camera/{id}` emits binary JPEG messages only, with no per-frame JSON timestamp envelope and no application-level command input. Its send loop is capped at 30 Hz, but actual frames follow measured capture rate. Reuse these streams for CV/dashboard viewing instead of opening the USB camera a second time.

@@ -80,11 +80,11 @@ The workspace tabs occupy the left side of the main header directly; the former
 brand label is removed. Dropdown chevrons use a right inset equal to their
 centered vertical whitespace, including the compact payload and policy controls.
 
-Camera FPS describes browser receipt, not source capture timing. No frame for
-more than two seconds is labeled explicitly. Cameras and control use separate
-WebSockets. Changing a layout does not open USB devices or restart capture. A dropped or silent
-camera WebSocket reconnects automatically with bounded backoff. Video recovery
-does not reopen the control socket, grant permission or resume a stopped operation.
+Camera captions show displayed FPS, dimensions and the active transport.
+The dashboard uses a receive-only WebRTC/UDP video stream per camera. If UDP
+is unavailable, it can display pushed JPEGs over a WebSocket or fetch them
+over HTTPS. A silent feed is marked stale after two seconds. Camera recovery
+is independent of the control WebSocket, operator permission and USB capture.
 
 Manual controls use named joint targets and measured pickup. Display extents do not reject numeric targets; slider ranges expand to include entered/measured angles. **Start manual stream**
 requests permission when needed, then starts the stream in one explicit click.

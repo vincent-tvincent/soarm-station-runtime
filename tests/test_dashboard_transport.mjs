@@ -1168,7 +1168,7 @@ test("camera URLs decode before publication, retire after display boundary, and 
   });
   const ws = f.sockets[0];
   ws.open();
-  assert.equal(new URL(ws.url).searchParams.get("delivery"), "latest");
+  assert.equal(new URL(ws.url).search, "");
   ws.message(new Blob(["one"]));
   await flush();
   assert.equal(frames.length, 0);
@@ -1176,7 +1176,7 @@ test("camera URLs decode before publication, retire after display boundary, and 
   decoding[0].resolve();
   await flush();
   assert.equal(frames.length, 1);
-  assert.deepEqual(ws.sent, ["next"]);
+  assert.deepEqual(ws.sent, []);
   const first = frames[0].url;
   ws.message(new Blob(["two"]));
   await flush();
@@ -1195,6 +1195,159 @@ test("camera URLs decode before publication, retire after display boundary, and 
   assert.equal(frames.length, 2);
   assert.equal(f.urls.size, 0);
   assert.equal(new Set(f.revoked).size, f.revoked.length);
+  await f.client.disconnect();
+});
+
+const cameraSdp = [
+  "v=0",
+  "a=candidate:1 1 UDP 100 camera.local 20000 typ host",
+  "a=candidate:2 1 TCP 99 camera.local 30000 typ host tcptype passive",
+  "",
+].join("\r\n");
+
+function rtcFixture() {
+  const peers = [];
+  class Peer extends EventTarget {
+    iceGatheringState = "gathering";
+    constructor(config) { super(); this.config = config; peers.push(this); }
+    addTransceiver(kind, options) { this.transceiver = [kind, options]; }
+    async createOffer() { return {type:"offer", sdp:cameraSdp}; }
+    async setLocalDescription(offer) { this.localDescription = offer; }
+    async setRemoteDescription(answer) { this.answer = answer; }
+    completeIce() {
+      this.iceGatheringState = "complete";
+      this.dispatchEvent(new Event("icegatheringstatechange"));
+    }
+    close() { this.closed = true; }
+  }
+  const f = fixture({env:{RTCPeerConnection:Peer}});
+  return {f, peers};
+}
+
+test("each camera negotiates receive-only UDP video independently, falling back only for its own failed track", async () => {
+  const {f, peers} = rtcFixture();
+  const events = [];
+  f.setRoute(c => c.path.endsWith("/webrtc") ? f.response({type:"answer", sdp:cameraSdp}) : undefined);
+  await f.client.connect(TOKEN);
+  f.client.openCamera("forward", event => events.push(event), "320x240");
+  f.client.openCamera("wrist", event => events.push(event));
+  await flush();
+  assert.equal(f.sockets.length, 0);
+  assert.equal(f.calls.filter(c => c.path.endsWith("/webrtc")).length, 0);
+  for (const peer of peers) {
+    assert.deepEqual(peer.config.iceServers, []);
+    assert.deepEqual(peer.transceiver, ["video", {direction:"recvonly"}]);
+    peer.completeIce();
+  }
+  await flush();
+  const offers = f.calls.filter(c => c.path.endsWith("/webrtc"));
+  assert.deepEqual(offers.map(c => [c.method, c.path, c.body.resolution]), [
+    ["POST", "/api/cameras/forward/webrtc", "320x240"], ["POST", "/api/cameras/wrist/webrtc", undefined],
+  ]);
+  for (const c of offers) {
+    assert.equal(c.headers.Authorization, "Bearer " + TOKEN);
+    assert.equal(c.body.type, "offer");
+    assert.match(c.body.sdp, / UDP .*camera\.local/i);
+    assert.doesNotMatch(c.body.sdp, / TCP /i);
+  }
+  assert.ok(peers.every(pc => pc.answer.type === "answer" && !pc.answer.sdp.includes(" TCP ")));
+  const track = {kind:"video", stop(){this.stopped = true;}};
+  const stream = {};
+  peers[0].ontrack({track, streams:[stream]});
+  assert.equal(events.at(-1).stream, stream);
+  assert.equal(events.at(-1).cameraId, "forward");
+  assert.equal(events.at(-1).transport, "WebRTC");
+  events.at(-1).onVideoFrame();
+  peers[1].connectionState = "failed";
+  peers[1].onconnectionstatechange();
+  assert.equal(peers[1].closed, true);
+  assert.ok(!peers[0].closed);
+  assert.equal(f.sockets.length, 1);
+  assert.equal(new URL(f.sockets[0].url).pathname, "/ws/camera/wrist");
+  assert.deepEqual(f.sockets[0].sent, []);
+  await f.client.disconnect();
+  assert.ok(track.stopped && peers[0].closed);
+  assert.equal(f.sockets[0].readyState, 3);
+  assert.equal(f.calls.some(c => c.path === "/api/hold" || c.path === "/api/operate"), false);
+});
+
+test("camera replacement aborts old signaling and discards a late answer", async () => {
+  const {f, peers} = rtcFixture();
+  const answer = deferred();
+  f.setRoute(c => c.path.endsWith("/webrtc") ? answer.promise : undefined);
+  await f.client.connect();
+  f.client.openCamera("wrist", undefined, "320x240");
+  peers[0].completeIce();
+  await flush();
+  const request = f.calls.find(c => c.path.endsWith("/webrtc"));
+  assert.ok(!request.signal.aborted);
+  const close = f.client.openCamera("wrist", undefined, "640x480");
+  assert.ok(peers[0].closed && request.signal.aborted);
+  answer.resolve(f.response({type:"answer", sdp:cameraSdp}));
+  await flush();
+  assert.equal(peers[0].answer, undefined);
+  assert.equal(f.sockets.length, 0, "replaced negotiation cannot open a fallback");
+  close();
+  peers[1].completeIce();
+  await flush();
+  assert.equal(f.calls.filter(c => c.path.endsWith("/webrtc")).length, 1);
+  assert.ok(peers[1].closed);
+  await f.client.disconnect();
+});
+
+test("failed signaling and missing video each fall back to the original unpaced camera socket", async () => {
+  for (const failSignaling of [true, false]) {
+    const {f, peers} = rtcFixture();
+    f.setRoute(c => c.path.endsWith("/webrtc") ? (failSignaling ? f.response("Unavailable",503) : f.response({type:"answer",sdp:cameraSdp})) : undefined);
+    await f.client.connect();
+    f.client.openCamera("wrist", undefined, "480x360");
+    peers[0].completeIce();
+    await flush();
+    if (!failSignaling) {
+      assert.equal(f.sockets.length, 0);
+      await f.clock.advance(12000);
+    }
+    assert.ok(peers[0].closed);
+    assert.equal(f.sockets.length, 1);
+    assert.equal(new URL(f.sockets[0].url).search, "?resolution=480x360");
+    await f.client.disconnect();
+  }
+});
+
+test("camera bursts decode only the newest waiting frame without pacing or control messages", async () => {
+  const firstDecode = deferred(), decoded = [], displayed = [];
+  const f = fixture({
+    env: {
+      createObjectURL(blob) {
+        decoded.push(blob);
+        return `blob:preview-${decoded.length}`;
+      },
+      decodeImage: () => decoded.length === 1 ? firstDecode.promise : Promise.resolve(),
+    },
+  });
+  await f.client.connect(TOKEN);
+  const opening = f.client.startManual("arm1");
+  const control = f.sockets[0];
+  control.open();
+  await opening;
+  const controlMessages = [...control.sent];
+  const operation = f.client.currentOperation.operationId;
+  f.client.openCamera("wrist", frame => {
+    if (frame.state === "frame") displayed.push(frame.url);
+  }, "320x240");
+  const camera = f.sockets[1];
+  camera.open();
+  const incoming = ["first", "skipped", "newest"].map(s => new Blob([s]));
+  for (const blob of incoming) camera.message(blob);
+  assert.deepEqual(decoded, [incoming[0]]);
+  firstDecode.resolve();
+  await flush();
+  assert.equal(decoded.length, 2);
+  assert.equal(decoded[1], incoming[2]);
+  assert.deepEqual(displayed, ["blob:preview-1", "blob:preview-2"]);
+  assert.deepEqual(camera.sent, []);
+  assert.deepEqual(control.sent, controlMessages);
+  assert.equal(f.client.currentOperation.operationId, operation);
   await f.client.disconnect();
 });
 
@@ -1359,7 +1512,7 @@ test("camera resolution changes replace three previews and retries retain the se
     const url = new URL(ws.url);
     assert.equal(url.pathname, "/ws/camera/" + roles[i]);
     assert.equal(url.searchParams.get("resolution"), "640x480");
-    assert.equal(url.searchParams.get("delivery"), "latest");
+    assert.equal(url.searchParams.has("delivery"), false);
   });
   current[2].close();
   await f.clock.advance(500);

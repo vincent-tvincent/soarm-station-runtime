@@ -86,6 +86,11 @@ def test_authenticated_metadata_and_public_allowlisted_assets(tmp_path,monkeypat
         async with TestClient(TestServer(DashboardNode.create_app(owner,token))) as client:
             for path in ('/api/status','/api/resources','/api/graph','/api/v1/ros/graph','/api/arms/arm1/observation','/api/cameras/synchronized'):
                 async with client.get(path) as response:assert response.status==401
+            async with client.post('/api/cameras/unknown/webrtc', json={'type':'offer'}) as response:
+                assert response.status == 401
+            async with client.post('/api/cameras/unknown/webrtc', headers={'Authorization':'Bearer '+token},
+                                   json={'type':'offer'}) as response:
+                assert response.status == 404
             for name in ('app.js','payload-model.js'):
                 async with client.get('/assets/'+name) as response:assert response.status==200 and 'javascript' in response.content_type
             for path in ('/assets/secrets.env','/assets/unknown.js','/assets/%2e%2e%2fsecrets.env'):

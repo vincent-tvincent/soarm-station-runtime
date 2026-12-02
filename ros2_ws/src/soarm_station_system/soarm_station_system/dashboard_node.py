@@ -205,6 +205,26 @@ class DashboardNode(BaseNode):
         app.router.add_post('/api/stream',self.stream_input);app.router.add_post('/api/operate',self.operate);app.router.add_get('/api/operations/{id}',self.operation_status)
         app.router.add_post('/api/operations/{id}/cancel',self.cancel_operation)
         app.router.add_post('/api/workflows',self.start_workflow);app.router.add_get('/api/cameras/{id}.jpg',self.image)
+        camera_ids = {c['id'] for c in self.config.get('cameras', [])}
+        camera_peers = None
+        async def camera_webrtc(request):
+            nonlocal camera_peers
+            camera_id = request.match_info['id']
+            if camera_id not in camera_ids:
+                raise web.HTTPNotFound(text='Unknown camera')
+            if camera_peers is None:
+                try:
+                    from soarm_station.camera_webrtc import CameraPeers
+                except ImportError as error:
+                    raise web.HTTPServiceUnavailable(text='WebRTC media dependencies are unavailable') from error
+                camera_peers = CameraPeers()
+            result = await camera_peers.negotiate(await request.json(), lambda: self.images.get(camera_id))
+            return web.json_response(result, headers={'Cache-Control':'no-store'})
+        async def close_camera_peers(app):
+            if camera_peers is not None:
+                await camera_peers.close()
+        app.router.add_post('/api/cameras/{id}/webrtc', camera_webrtc)
+        app.on_shutdown.append(close_camera_peers)
         app.router.add_get('/ws/control',self.control);app.router.add_get('/ws/camera/{id}',self.camera_stream)
         app.router.add_get('/assets/{file}',self.asset)
         async def camera_mapping(request):

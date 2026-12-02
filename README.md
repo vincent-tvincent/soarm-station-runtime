@@ -174,6 +174,7 @@ Paths below are relative to the gateway. `{arm_id}`, `{camera_id}`, `{host_id}` 
 | GET | `/api/history` | Telemetry query: `?arm={arm_id}&after={sequence}&limit={count}`; at most 500 rows per request. |
 | GET | `/api/arms/{arm_id}/observation` | One time-matched set of camera JPEGs, measured joints and arm status for an external client. [Timing and example](docs/web-api.md#time-matched-observations) |
 | GET | `/api/cameras/synchronized` | Latest completed all-camera JPEG set, including sequence and original timestamps. [Continuous camera sets](docs/web-api.md#continuous-camera-frame-sets) |
+| POST | `/api/cameras/{camera_id}/webrtc` | Negotiate a receive-only camera video track over UDP. The response contains the SDP answer. [Signaling](docs/web-api.md#browser-camera-video-over-udp) |
 | GET | `/api/cameras/{camera_id}.jpg` | Latest JPEG; source timestamp in `X-Source-Time-Ns`. |
 | WSS | `/ws/camera/{camera_id}` | New camera frames as binary JPEG messages; no camera-device ownership transfer. |
 | GET | `/api/v1/ros/graph` | Discovered ROS nodes, topics, services, actions, QoS and sampling metadata. Alias: `/api/graph`. |

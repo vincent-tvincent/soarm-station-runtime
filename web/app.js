@@ -165,7 +165,22 @@ previewResolution.onchange = () => {
   try { localStorage.setItem(previewResolutionKey, previewResolution.value); } catch {}
   syncCameraStreams();
 };
+function releaseCameraVideo(view) {
+  if (view.videoFrameCallback != null) {
+    view.video.cancelVideoFrameCallback(view.videoFrameCallback);
+    view.videoFrameCallback = null;
+  }
+  view.video.ontimeupdate = null;
+  view.video.onerror = null;
+  if (view.video.srcObject) {
+    view.video.pause();
+    view.video.srcObject = null;
+  }
+  view.video.hidden = true;
+  view.img.hidden = false;
+}
 function clearCameraFrame(view) {
+  releaseCameraVideo(view);
   view.fig.classList.remove("has-frame", "stale");
   view.img.removeAttribute("src");
   view.lastFrameAt = view.lastAt = view.frames = 0;
@@ -176,8 +191,13 @@ function clearCameraFrame(view) {
 const cameraMapping = mountCameraMapping(client, (roles) => {
   for (const role of roles) {
     const view = cameraFrames.get(role);
-    if (view) clearCameraFrame(view);
+    if (view) {
+      view.stopStream?.();
+      view.stopStream = null;
+      clearCameraFrame(view);
+    }
   }
+  syncCameraStreams();
 });
 window.addEventListener("pagehide", () => client.disconnect("page_exit"));
 function notice(message, error = false) {
@@ -221,6 +241,7 @@ function connection(info) {
   $("disconnect").textContent = connected ? "Disconnect" : "Reconnect";
   if (phase === "disconnected") {
     cameraIds = [];
+    for (const view of cameraFrames.values()) releaseCameraVideo(view);
     cameraFrames.clear();
     arrangeCameras();
     operation = null;
@@ -1406,6 +1427,7 @@ function refreshCameraLabels() {
     item.label.textContent = name.toUpperCase();
     item.name.textContent = name;
     item.img.alt = name + " camera";
+    item.video.setAttribute("aria-label", item.img.alt);
     item.fig.setAttribute("aria-label", `Make ${name} primary camera`);
   }
 }
@@ -1431,6 +1453,7 @@ function updateCameras(ids) {
   for (const id of cameraIds)
     if (!ids.includes(id)) {
       client.closeCamera(id);
+      releaseCameraVideo(cameraFrames.get(id));
       cameraFrames.delete(id);
     }
   cameraIds = ids;
@@ -1448,6 +1471,12 @@ function updateCameras(ids) {
     const img = document.createElement("img");
     img.alt = (config.label || id) + " camera";
     img.draggable = false;
+    const video = document.createElement("video");
+    video.autoplay = true;
+    video.muted = true;
+    video.playsInline = true;
+    video.hidden = true;
+    video.setAttribute("aria-label", img.alt);
     const label = document.createElement("span");
     label.className = "camera-label";
     label.textContent = (config.label || id).toUpperCase();
@@ -1460,10 +1489,11 @@ function updateCameras(ids) {
     name.textContent = config.label || id;
     status.textContent = "Waiting";
     caption.append(name, status);
-    fig.append(img, label, waiting, caption);
+    fig.append(img, video, label, waiting, caption);
     const item = {
       fig,
       img,
+      video,
       label,
       name,
       status,
@@ -1475,17 +1505,15 @@ function updateCameras(ids) {
       suppressClickUntil: 0,
     };
     cameraFrames.set(id, item);
-    img.onload = () => {
-      const ratio = img.naturalWidth / img.naturalHeight;
-      if (
-        Number.isFinite(ratio) &&
-        ratio > 0 &&
-        Math.abs(ratio - item.aspect) > 0.001
-      ) {
+    function updateAspect(width, height) {
+      const ratio = width / height;
+      if (Number.isFinite(ratio) && ratio > 0 && Math.abs(ratio - item.aspect) > 0.001) {
         item.aspect = ratio;
         layoutCameraFrames();
       }
-    };
+    }
+    img.onload = () => updateAspect(img.naturalWidth, img.naturalHeight);
+    video.onresize = () => updateAspect(video.videoWidth, video.videoHeight);
     const promote = () => {
       if (performance.now() < item.suppressClickUntil) return;
       chooseCameraView(cameraView.layout, id);
@@ -1550,41 +1578,80 @@ function updateCameras(ids) {
     };
     fig.onpointerup = finishDrag;
     fig.onpointercancel = finishDrag;
+    function displayedFrame(transport, width, height, count = 1) {
+      const now = performance.now();
+      item.fig.classList.add("has-frame");
+      item.fig.classList.remove("stale");
+      item.lastFrameAt = now;
+      item.connectionState = "frame";
+      item.frames += count;
+      if (!item.lastAt) item.lastAt = now;
+      if (now - item.lastAt >= 1000) {
+        item.fps = item.frames * 1000 / (now - item.lastAt);
+        item.frames = 0;
+        item.lastAt = now;
+      }
+      const rate = item.fps ? number(item.fps) + " FPS" : "Receiving";
+      const dimensions = width && height ? ` · ${width} × ${height}` : "";
+      const protocol = transport === "WebRTC" ? "WebRTC/UDP" : transport;
+      const captionText = `${rate}${dimensions} · ${protocol}`;
+      if (status.textContent !== captionText) status.textContent = status.title = captionText;
+    }
     item.onFrame = (frame) => {
-      const item = cameraFrames.get(id);
-      if (!item) return;
-      if (frame.url) {
-        item.img.src = frame.url;
-        item.fig.classList.add("has-frame");
-        item.fig.classList.remove("stale");
-        const now = performance.now();
-        item.lastFrameAt = now;
-        item.connectionState = "frame";
-        item.frames++;
-        if (!item.lastAt) item.lastAt = now;
-        if (now - item.lastAt >= 1000) {
-          item.fps = (item.frames * 1000) / (now - item.lastAt);
-          item.frames = 0;
-          item.lastAt = now;
+      if (cameraFrames.get(id) !== item) return;
+      if (frame.state === "stream") {
+        clearCameraFrame(item);
+        video.srcObject = frame.stream;
+        video.hidden = false;
+        img.hidden = true;
+        status.textContent = "Waiting for video";
+        const current = () => video.srcObject === frame.stream;
+        let previousFrame;
+        const present = (count) => {
+          frame.onVideoFrame();
+          displayedFrame("WebRTC", video.videoWidth, video.videoHeight, count);
+        };
+        if (video.requestVideoFrameCallback) {
+          const presented = (_now, metadata) => {
+            if (!current()) return;
+            present(previousFrame === undefined ? 1 : Math.max(1, metadata.presentedFrames - previousFrame));
+            previousFrame = metadata.presentedFrames;
+            item.videoFrameCallback = video.requestVideoFrameCallback(presented);
+          };
+          item.videoFrameCallback = video.requestVideoFrameCallback(presented);
+        } else {
+          video.ontimeupdate = () => {
+            if (!current() || !video.videoWidth) return;
+            const total = video.getVideoPlaybackQuality?.().totalVideoFrames;
+            if (Number.isFinite(total)) {
+              if (total === previousFrame || total === 0) return;
+              present(previousFrame === undefined ? 1 : Math.max(1, total - previousFrame));
+              previousFrame = total;
+            } else {
+              frame.onVideoFrame();
+              item.lastFrameAt = performance.now();
+              item.fig.classList.add("has-frame");
+              item.fig.classList.remove("stale");
+              status.textContent = `${video.videoWidth} × ${video.videoHeight} · WebRTC/UDP`;
+            }
+          };
         }
-        item.status.textContent =
-          (item.fps ? number(item.fps) + " FPS received" : "Receiving") +
-          (item.img.naturalWidth
-            ? " · " + item.img.naturalWidth + " × " + item.img.naturalHeight
-            : "");
-        if (frame.transport === "HTTPS") item.status.textContent += " · HTTPS";
-        item.status.title = item.status.textContent;
+        video.onerror = () => { if (current()) frame.onPlaybackError(); };
+        video.play().catch(error => {
+          if (current() && error.name !== "AbortError") frame.onPlaybackError();
+        });
+      } else if (frame.url) {
+        if (video.srcObject) clearCameraFrame(item);
+        img.src = frame.url;
+        displayedFrame(frame.transport, img.naturalWidth, img.naturalHeight);
       } else if (frame.state) {
+        if (video.srcObject) clearCameraFrame(item);
         item.connectionState = frame.state;
-        item.status.textContent =
-          frame.state === "reconnecting"
-            ? (frame.transport === "HTTPS" ? "Recovering via HTTPS…" : "Reconnecting…")
-            : frame.state === "waiting"
-              ? "Waiting for frames"
-              : frame.state === "decode_error"
-                ? "Frame unavailable"
-                : frame.state;
-        item.status.title = frame.reason || item.status.textContent;
+        status.textContent = frame.state === "reconnecting"
+          ? (frame.transport === "HTTPS" ? "Recovering via HTTPS…" : "Reconnecting…")
+          : frame.state === "waiting" ? "Waiting for frames"
+          : frame.state === "decode_error" ? "Frame unavailable" : frame.state;
+        status.title = frame.reason || status.textContent;
       }
     };
   }
@@ -1601,8 +1668,8 @@ function placeCamera(id, rect) {
     width: rect.width + "px",
     height: rect.height + "px",
   });
-  item.img.style.height =
-    (rect.imageHeight ?? Math.max(0, rect.height - 26)) + "px";
+  const height = (rect.imageHeight ?? Math.max(0, rect.height - 26)) + "px";
+  item.video.style.height = item.img.style.height = height;
 }
 function movePip(id, x, y) {
   const item = cameraFrames.get(id),
