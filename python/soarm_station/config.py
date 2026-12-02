@@ -32,6 +32,12 @@ def load(path):
     devices = [str(Path(str(a['device'])).resolve()) for a in c['cameras'] if a.get('backend') != 'mock']
     if len(devices) != len(set(devices)):
         raise ValueError('Camera devices must have exactly one capture owner')
+    sync = c.get('camera_sync', {})
+    if not isinstance(sync, dict):
+        raise ValueError('camera_sync must be a mapping')
+    skew = sync.get('max_skew_ms', 25)
+    if type(skew) is not int or not 0 <= skew <= 100:
+        raise ValueError('camera_sync.max_skew_ms must be an integer from 0 to 100')
     for camera in c['cameras']:
         if 'label' in camera:
             label=camera['label']

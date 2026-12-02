@@ -39,7 +39,7 @@ def setup(context):
         return Node(package='soarm_station_system',executable=executable,name=executable,namespace='/soarm_station',
             parameters=[{'config':config['_path']}],prefix=shlex.quote(str(root/'.venv/bin/python')),
             ros_arguments=['--log-level',log_level],respawn=respawn,respawn_delay=3.,output='screen')
-    actions.extend(application(name) for name in ('lerobot_node','workflow_manager','telemetry_node','dashboard_node','static_transform_publishers'))
+    actions.extend(application(name) for name in ('lerobot_node','camera_sync_node','workflow_manager','telemetry_node','dashboard_node','static_transform_publishers'))
     for arm in config['arms']:
         if arm.get('urdf'):
             actions.append(Node(package='robot_state_publisher',executable='robot_state_publisher',name='robot_state_publisher',

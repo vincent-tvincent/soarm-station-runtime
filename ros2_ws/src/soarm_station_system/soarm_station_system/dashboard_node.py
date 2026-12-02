@@ -17,7 +17,7 @@ from rosidl_runtime_py.set_message import set_message_fields
 from sensor_msgs.msg import JointState,CompressedImage
 from diagnostic_msgs.msg import DiagnosticArray
 from soarm_station_interfaces.msg import OperationStatus,OperationInput,Event,UploadStatus,WorkflowStatus,WorkflowDecision
-from soarm_station_interfaces.msg import ObservationCameraFrame, ObservationSnapshot
+from soarm_station_interfaces.msg import ObservationCameraFrame, ObservationSnapshot, SynchronizedCameraFrames
 from soarm_station_interfaces.srv import SetControlPermission,SetTorque,Hold,QueryHistory
 from soarm_station_interfaces.action import ExecuteOperation,ExecuteWorkflow
 from .conversion import goal_from_dict,stream_from_dict
@@ -25,7 +25,8 @@ from .common import BaseNode,STATE,SENSOR,run,topic,stamp_ns
 from soarm_station.dashboard_data import resources,render_motors,validate_motor_record
 from soarm_station.graph_observer import GraphObserver
 from soarm_station.observation_snapshot import ObservationBuffer
-from soarm_station.observation_http import observation_response
+from soarm_station.observation_http import observation_response, synchronized_camera_response
+from soarm_station.camera_set_cache import LatestCameraSet
 from soarm_station.rpc_trace import RpcTraceClient,rpc_trace_socket
 from soarm_station.subscription_activity import SubscriptionActivity,observe_subscription
 from soarm_station.web_access import dashboard_access_middleware
@@ -128,8 +129,10 @@ class DashboardNode(BaseNode):
         self.command=self.create_publisher(OperationInput,'/soarm_station/lerobot/command_stream',SENSOR)
         def subscribe(message_type,name,callback,qos):
             return observe_subscription(self.subscription_activity,self.create_subscription,message_type,name,callback,qos)
-        self.observations = ObservationBuffer([c['id'] for c in self.config['cameras']],
-                                              [a['id'] for a in self.config['arms']])
+        camera_ids = [c['id'] for c in self.config['cameras']]
+        self.camera_sets = LatestCameraSet(camera_ids, self.config.get('camera_sync', {}).get('max_skew_ms', 25))
+        subscribe(SynchronizedCameraFrames, '/soarm_station/camera/synchronized', self.camera_sets.receive, SENSOR)
+        self.observations = ObservationBuffer(camera_ids, [a['id'] for a in self.config['arms']])
         self.observation_pubs = {}
         for a in self.config['arms']:
             n=a['id']
@@ -196,6 +199,7 @@ class DashboardNode(BaseNode):
         app=web.Application(middlewares=[dashboard_access_middleware(self.config.get('web',{}),token)],client_max_size=262144)
         app.router.add_get('/',self.index);app.router.add_get('/api/status',self.status);app.router.add_get('/api/history',self.history)
         app.router.add_get('/api/arms/{arm_id}/observation',self.observation,allow_head=False)
+        app.router.add_get('/api/cameras/synchronized',self.synchronized_cameras,allow_head=False)
         app.router.add_post('/api/permission',self.permission);app.router.add_post('/api/hold',self.hold)
         app.router.add_post('/api/torque',self.torque)
         app.router.add_post('/api/stream',self.stream_input);app.router.add_post('/api/operate',self.operate);app.router.add_get('/api/operations/{id}',self.operation_status)
@@ -224,6 +228,7 @@ class DashboardNode(BaseNode):
             for role, cutoff in result.get('changed_at_ns', {}).items():
                 if cutoff > self.camera_cutoffs.get(role, 0):
                     self.observations.clear_camera(role, cutoff)
+                    self.camera_sets.clear_camera(role, cutoff)
                     self.camera_cutoffs[role] = cutoff
                 # Keep any first frame that already arrived from the replacement.
                 if self.images.get(role, (None, 0))[1] < cutoff:
@@ -434,6 +439,9 @@ class DashboardNode(BaseNode):
     async def observation(self, request):
         return await observation_response(request, self.observations, self.observation_pubs,
                                           bool(self.config['cameras']), self.prepare_observation_publication)
+
+    async def synchronized_cameras(self, request):
+        return await synchronized_camera_response(request, self.camera_sets)
 
     async def image(self,r):
         role = r.match_info['id']

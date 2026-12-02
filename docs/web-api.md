@@ -78,6 +78,47 @@ Read joint names/limits, arm IDs and camera IDs from `/api/resources`. Status bo
 
 Units are radians for body joints, metres for Cartesian positions, XYZW for quaternions, seconds for HTTP durations, and calibrated percent for the separate gripper (0 closed / 100 open). MODEL outputs are adapted using the trained profile contract, not assumed to use those units directly.
 
+## Continuous camera frame sets
+
+`/soarm_station/camera_sync_node` subscribes to each configured camera's
+`image_raw/compressed` topic. It continuously publishes **one package with
+one original JPEG per camera** on `/soarm_station/camera/synchronized`
+(`soarm_station_interfaces/msg/SynchronizedCameraFrames`, sensor-data QoS).
+Matching runs as camera frames arrive, independently of web clients. Each
+frame participates in at most one published package. If a camera falls behind,
+the node discards frames that can no longer match.
+
+An external client can fetch the latest complete package with
+`GET /api/cameras/synchronized`. The gateway reads the most recent ROS
+package it received. Two reads can return the same sequence. Use the pair
+`(producer_id, sequence)` to recognize it across reads and node restarts.
+For continuous delivery of packages, subscribe to the ROS topic. For the
+fastest individual feed, subscribe to `/ws/camera/{camera_id}`.
+
+```python
+import base64
+
+packet = api("/api/cameras/synchronized?max_age_ms=250")
+print(packet["producer_id"], packet["sequence"], packet["span_ns"] / 1e6)
+jpeg_by_camera = {
+    frame["camera_id"]: base64.b64decode(frame["data_base64"])
+    for frame in packet["frames"]
+}
+```
+
+The node's `camera_sync.max_skew_ms` setting controls the maximum difference
+between the earliest and latest camera stamp (default 25 ms). The package
+`stamp_ns` is their midpoint and `span_ns` is their difference. Every
+frame keeps its own `stamp_ns` and optical `frame_id`. Sequence numbers
+and absolute nanosecond stamps are decimal strings in JSON. The capture
+timestamps come from the Pi immediately after each camera read.
+
+The optional HTTP query `max_age_ms` (integer 1–1000, default 250) bounds
+the age of the **oldest** frame at the Pi. The response is HTTP 503 if no
+fresh, complete set is cached. A new request can read the next set after more
+frames arrive. For a combined camera and robot observation, use the per-arm
+endpoint below.
+
 ## Time-matched observations
 
 An external AI or controller can read `GET /api/arms/{arm_id}/observation`

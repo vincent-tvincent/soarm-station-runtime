@@ -14,12 +14,12 @@ _LIMITS = {
 _HEADERS = {'Cache-Control': 'no-store'}
 
 
-def _parameters(query):
+def _parameters(query, limits=_LIMITS):
     for key in query:
-        if key not in _LIMITS:
+        if key not in limits:
             raise ValueError(f'Unknown observation parameter: {key}')
     result = {}
-    for key, (default, lower, upper) in _LIMITS.items():
+    for key, (default, lower, upper) in limits.items():
         values = query.getall(key, [])
         if not values:
             result[key] = default
@@ -36,13 +36,39 @@ def _error(status, reason):
     return web.json_response({'schema_version': 1, 'reason': reason}, status=status, headers=_HEADERS)
 
 
+def _frame_json(camera_id, frame_id, stamp_ns, jpeg):
+    return {'camera_id': camera_id, 'frame_id': frame_id, 'stamp_ns': str(stamp_ns),
+            'format': 'jpeg', 'data_base64': base64.b64encode(jpeg).decode('ascii')}
+
+
+def _render_camera_set(sample):
+    return json.dumps({
+        'schema_version': 1, 'producer_id': sample.producer_id, 'sequence': str(sample.sequence),
+        'stamp_ns': str(sample.stamp_ns), 'span_ns': sample.span_ns,
+        'frames': [_frame_json(*frame) for frame in sample.frames],
+    }, separators=(',', ':')).encode('utf-8')
+
+
+async def synchronized_camera_response(request, cache):
+    try:
+        settings = _parameters(request.query, {'max_age_ms': _LIMITS['max_age_ms']})
+    except ValueError as exc:
+        return _error(400, str(exc))
+    max_age_ns = settings['max_age_ms'] * 1_000_000
+    sample = cache.latest(max_age_ns)
+    if sample is not None:
+        body = await asyncio.to_thread(_render_camera_set, sample)
+        if cache.is_fresh(sample, max_age_ns):
+            return web.Response(body=body, content_type='application/json', headers=_HEADERS)
+    return _error(503, 'No fresh synchronized camera set available')
+
+
 def _render(buffer, prepare_publication, arm_id, skew_ns, age_ns):
     sample = buffer.latest(arm_id, now_ns=time.time_ns(), max_skew_ns=skew_ns, max_age_ns=age_ns)
     if sample is None:
         return None
     frames = [
-        {'camera_id': camera_id, 'frame_id': frame['frame_id'], 'stamp_ns': str(frame['stamp_ns']),
-         'format': 'jpeg', 'data_base64': base64.b64encode(frame['jpeg']).decode('ascii')}
+        _frame_json(camera_id, frame['frame_id'], frame['stamp_ns'], frame['jpeg'])
         for camera_id, frame in sample['cameras'].items()
     ]
     body = json.dumps({'schema_version': 1, 'arm_id': arm_id, 'stamp_ns': str(sample['stamp_ns']),

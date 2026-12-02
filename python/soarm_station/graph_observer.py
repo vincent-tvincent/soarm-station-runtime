@@ -43,7 +43,8 @@ def qos_dict(profile):
 
 class TrafficSampler:
     BLOCKED_TYPES={'sensor_msgs/msg/Image','sensor_msgs/msg/CompressedImage','sensor_msgs/msg/PointCloud',
-        'sensor_msgs/msg/PointCloud2','soarm_station_interfaces/msg/ObservationSnapshot','nav_msgs/msg/OccupancyGrid','std_msgs/msg/ByteMultiArray','std_msgs/msg/UInt8MultiArray'}
+        'sensor_msgs/msg/PointCloud2','soarm_station_interfaces/msg/ObservationSnapshot','soarm_station_interfaces/msg/SynchronizedCameraFrames',
+        'nav_msgs/msg/OccupancyGrid','std_msgs/msg/ByteMultiArray','std_msgs/msg/UInt8MultiArray'}
 
     def __init__(self,node,config=None,resolver=None,qos_factory=None,clock=time.monotonic,wall=time.time_ns):
         c=config or {};self.node=node;self.clock=clock;self.wall=wall;self.resolver=resolver;self.qos_factory=qos_factory

@@ -69,8 +69,10 @@ def test_authenticated_metadata_and_public_allowlisted_assets(tmp_path,monkeypat
     async def unused(request):raise AssertionError('Actuation route was not requested')
     owner=types.SimpleNamespace(config=config,public_resources=resources(config),motor_records={},motor_record_errors={},readiness_receipts={},component_diagnostics={},states={},inference={},joints={},images={},upload={},events=[],workflows={},decisions=[])
     for name in ('permission','hold','torque','stream_input','operate','operation_status','cancel_operation','start_workflow','history','image','control','camera_stream'):setattr(owner,name,unused)
-    for name in ('index','asset','api_resources','graph_status','graph_sample','graph_watch','resource_view','state','status','camera_stream','observation','prepare_observation_publication'):
+    for name in ('index','asset','api_resources','graph_status','graph_sample','graph_watch','resource_view','state','status','camera_stream','synchronized_cameras','observation','prepare_observation_publication'):
         setattr(owner,name,types.MethodType(getattr(DashboardNode,name),owner))
+    from soarm_station.camera_set_cache import LatestCameraSet
+    owner.camera_sets = LatestCameraSet([], 25)
     owner.observations=object();owner.observation_pubs={'arm1':object()}
     owner.images={'forward':(b'\xff\xd8camera',1)};owner.stopping=False
     watch_calls=[];request_thread=threading.get_ident()
@@ -82,13 +84,15 @@ def test_authenticated_metadata_and_public_allowlisted_assets(tmp_path,monkeypat
         sample=lambda body:{'schema_version':1,'accepted':True,'topic':body['topic'],'state':'sampling','sample_id':'test'},watch=watch)
     async def exercise():
         async with TestClient(TestServer(DashboardNode.create_app(owner,token))) as client:
-            for path in ('/api/status','/api/resources','/api/graph','/api/v1/ros/graph','/api/arms/arm1/observation'):
+            for path in ('/api/status','/api/resources','/api/graph','/api/v1/ros/graph','/api/arms/arm1/observation','/api/cameras/synchronized'):
                 async with client.get(path) as response:assert response.status==401
             for name in ('app.js','payload-model.js'):
                 async with client.get('/assets/'+name) as response:assert response.status==200 and 'javascript' in response.content_type
             for path in ('/assets/secrets.env','/assets/unknown.js','/assets/%2e%2e%2fsecrets.env'):
                 async with client.get(path) as response:assert response.status==404
             headers={'Authorization':'Bearer '+token}
+            async with client.get('/api/cameras/synchronized', headers=headers) as response:
+                assert response.status == 503 and response.headers['Cache-Control'] == 'no-store'
             async with client.get('/api/arms/arm1/observation',headers=headers) as response:
                 assert response.status==503 and 'No cameras' in (await response.json())['reason']
             async with client.get('/api/arms/absent/observation',headers=headers) as response:
@@ -177,7 +181,7 @@ def test_leader_cleanup_uses_native_snapshot_without_policy_ipc_and_precedes_pol
         states={'arm1':{'controller_session':'controller','operation_id':'owned','permission':True}},
         state=expanded_state,policy_manager=manager)
     for name in ('index','status','history','permission','hold','torque','stream_input','operate','operation_status','cancel_operation',
-                 'start_workflow','image','observation','control','camera_stream','asset','api_resources','graph_status','graph_sample','graph_watch'):
+                 'start_workflow','image','synchronized_cameras','observation','control','camera_stream','asset','api_resources','graph_status','graph_sample','graph_watch'):
         setattr(owner,name,unused)
     app=DashboardNode.create_app(owner)
     original_close=owner.leader_registry.close
@@ -212,7 +216,7 @@ def test_leader_start_reads_native_permission_off_http_thread_before_ros_cache_u
         public_resources=resources({'arms':[{'id':'arm1','backend':'mock','joints':[{'name':'pan','min_rad':-2.,'max_rad':2.,'velocity_rad_s':1.}]}]}),
         states={'arm1':{'permission':False,'feedback_valid':False}})
     for name in ('index','status','history','permission','hold','torque','stream_input','operate','operation_status','cancel_operation',
-                 'start_workflow','image','observation','control','camera_stream','asset','api_resources','graph_status','graph_sample','graph_watch'):
+                 'start_workflow','image','synchronized_cameras','observation','control','camera_stream','asset','api_resources','graph_status','graph_sample','graph_watch'):
         setattr(owner,name,unused)
     DashboardNode.create_app(owner)
     class Socket:
