@@ -8,23 +8,37 @@ The robot host serves the operator interface. Keyboard, gamepad, camera and poli
 
 Select a preview to watch the full recording in 1080p. Each demo was captured on the live station at 3840×2160. The original 4K GIFs are linked below.
 
-**Live cameras — Equal, Primary and Floating layouts**
+**Web API trajectory — physical figure-eight with the FK view docked in the middle**
 
-[![Three live camera feeds, switching layouts and promoting the primary view](docs/demos/posters/01-live-cameras.webp)](https://raw.githubusercontent.com/vincent-tvincent/soarm-station-runtime/main/docs/demos/playback/01-live-cameras.webp)
+A Mac sends 16 Cartesian waypoints to `POST /api/operate`. The camera shows the arm tracing the path while the middle panel overlays its planned and measured motion.
 
-[Watch · 13 s](https://raw.githubusercontent.com/vincent-tvincent/soarm-station-runtime/main/docs/demos/playback/01-live-cameras.webp) · [Original 4K GIF](https://raw.githubusercontent.com/vincent-tvincent/soarm-station-runtime/main/docs/demos/01-live-cameras-4k.gif)
+[![Physical arm drawing beside the docked 3D view with the planned and encoder-measured gripper paths](docs/demos/posters/05-web-api-trajectory.webp)](https://raw.githubusercontent.com/vincent-tvincent/soarm-station-runtime/main/docs/demos/playback/05-web-api-trajectory.webp)
 
-**Control modes — keyboard IK, Gamepad, and persistent 3D FK**
+[Watch · 20 s](https://raw.githubusercontent.com/vincent-tvincent/soarm-station-runtime/main/docs/demos/playback/05-web-api-trajectory.webp) · [Original 4K GIF](https://raw.githubusercontent.com/vincent-tvincent/soarm-station-runtime/main/docs/demos/05-web-api-trajectory-4k.gif)
 
-[![Switching from keyboard IK to Gamepad with Start, Stop, Home and Fold visible, plus interactive FK](docs/demos/posters/02-control-and-fk.webp)](https://raw.githubusercontent.com/vincent-tvincent/soarm-station-runtime/main/docs/demos/playback/02-control-and-fk.webp)
+**Live cameras — shared resolution, layouts and primary view**
+
+[![Three live cameras switching resolution and moving between Equal, Primary and Floating layouts](docs/demos/posters/01-live-cameras.webp)](https://raw.githubusercontent.com/vincent-tvincent/soarm-station-runtime/main/docs/demos/playback/01-live-cameras.webp)
+
+[Watch · 16 s](https://raw.githubusercontent.com/vincent-tvincent/soarm-station-runtime/main/docs/demos/playback/01-live-cameras.webp) · [Original 4K GIF](https://raw.githubusercontent.com/vincent-tvincent/soarm-station-runtime/main/docs/demos/01-live-cameras-4k.gif)
+
+**Operator controls — keyboard IK, Gamepad and a resizable FK view**
+
+[![Opening keyboard and Gamepad controls, docking and resizing Arm pose, and returning it to the Operator panel](docs/demos/posters/02-control-and-fk.webp)](https://raw.githubusercontent.com/vincent-tvincent/soarm-station-runtime/main/docs/demos/playback/02-control-and-fk.webp)
 
 [Watch · 14 s](https://raw.githubusercontent.com/vincent-tvincent/soarm-station-runtime/main/docs/demos/playback/02-control-and-fk.webp) · [Original 4K GIF](https://raw.githubusercontent.com/vincent-tvincent/soarm-station-runtime/main/docs/demos/02-control-and-fk-4k.gif)
 
-**ROS graph — focused connections and live message counts**
+**ROS graph — joint-state connections and live traffic**
 
-[![Live ROS publisher and subscriber connections with measured traffic animation](docs/demos/posters/03-ros-data-flow.webp)](https://raw.githubusercontent.com/vincent-tvincent/soarm-station-runtime/main/docs/demos/playback/03-ros-data-flow.webp)
+[![Focused joint-state publisher and subscribers with live message counts and a resizable interface list](docs/demos/posters/03-ros-data-flow.webp)](https://raw.githubusercontent.com/vincent-tvincent/soarm-station-runtime/main/docs/demos/playback/03-ros-data-flow.webp)
 
-[Watch · 12 s](https://raw.githubusercontent.com/vincent-tvincent/soarm-station-runtime/main/docs/demos/playback/03-ros-data-flow.webp) · [Original 4K GIF](https://raw.githubusercontent.com/vincent-tvincent/soarm-station-runtime/main/docs/demos/03-ros-data-flow-4k.gif)
+[Watch · 10 s](https://raw.githubusercontent.com/vincent-tvincent/soarm-station-runtime/main/docs/demos/playback/03-ros-data-flow.webp) · [Original 4K GIF](https://raw.githubusercontent.com/vincent-tvincent/soarm-station-runtime/main/docs/demos/03-ros-data-flow-4k.gif)
+
+**Synchronized cameras — three input streams, one frame-set topic**
+
+[![Live camera synchronizer connections and the combined camera topic in the ROS graph](docs/demos/posters/04-synchronized-camera-sets.webp)](https://raw.githubusercontent.com/vincent-tvincent/soarm-station-runtime/main/docs/demos/playback/04-synchronized-camera-sets.webp)
+
+[Watch · 11 s](https://raw.githubusercontent.com/vincent-tvincent/soarm-station-runtime/main/docs/demos/playback/04-synchronized-camera-sets.webp) · [Original 4K GIF](https://raw.githubusercontent.com/vincent-tvincent/soarm-station-runtime/main/docs/demos/04-synchronized-camera-sets-4k.gif)
 
 The runtime owns devices and dispatches commands. Demonstration collection, dataset review and model training belong to the separate SO-Arm Station training repository. Other robot families require an adapter. Coordinated multi-arm planning is not implemented.
 

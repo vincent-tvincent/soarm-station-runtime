@@ -1,125 +1,239 @@
 {
-  "source_revision": "d66ed2f",
-  "recorded_at": "2026-11-16T15:04:56.222Z",
+  "source_revision": "f82da240b56afb4127e04b32017133f513b726de",
+  "source": "Physical SO-101 on the Pi, actual live camera feeds and ROS telemetry",
   "viewport": {
     "width": 3840,
     "height": 2160
   },
   "aspect_ratio": "16:9",
-  "source": "Live camera feeds and telemetry from the connected SO-101 station",
-  "overlays": "Pointer only",
-  "source_format": "Native 4K browser JPEG frames, quality 90",
   "native_capture": true,
-  "output_resolution": {
-    "width": 3840,
-    "height": 2160
-  },
-  "panel_checks": [
-    {
-      "label": "status",
-      "viewport": [
-        3840,
-        2160
-      ],
-      "pageHeight": 2160,
-      "bodyHeight": 821,
-      "bodyContent": 821,
-      "operator": true,
-      "fk": true,
-      "camera": true,
-      "controlMode": "joint",
-      "controllerState": "Waiting for a controller"
-    },
-    {
-      "label": "keyboard-ik",
-      "viewport": [
-        3840,
-        2160
-      ],
-      "pageHeight": 2160,
-      "bodyHeight": 756,
-      "bodyContent": 756,
-      "operator": true,
-      "fk": true,
-      "camera": true,
-      "controlMode": "ik",
-      "controllerState": "Waiting for a controller"
-    },
-    {
-      "label": "gamepad",
-      "viewport": [
-        3840,
-        2160
-      ],
-      "pageHeight": 2160,
-      "bodyHeight": 756,
-      "bodyContent": 756,
-      "operator": true,
-      "fk": true,
-      "camera": true,
-      "controlMode": "gamepad",
-      "controllerState": "Waiting for a controller"
-    },
-    {
-      "label": "payload",
-      "viewport": [
-        3840,
-        2160
-      ],
-      "pageHeight": 2160,
-      "bodyHeight": 821,
-      "bodyContent": 821,
-      "operator": true,
-      "fk": true,
-      "camera": true,
-      "controlMode": "gamepad",
-      "controllerState": "Waiting for a controller"
-    },
-    {
-      "label": "ros-graph",
-      "pageHeight": 2160,
-      "viewportHeight": 2160,
-      "listBottom": 2148,
-      "inspectorBottom": 2148
-    }
-  ],
-  "page_errors": [],
-  "blocked_requests": [],
-  "resizing": "None; captured and encoded at native 3840x2160",
-  "timing": "Real-time playback; frame rate optimized per clip without spatial resizing",
+  "source_format": "Native browser JPEG screenshots, quality 90",
+  "timing": "Real-time playback. Identical consecutive WebP frames may share a longer duration.",
+  "overlays": "Pointer only",
   "clips": [
     {
-      "file": "01-live-cameras-4k.gif",
-      "width": 3840,
-      "height": 2160,
-      "frames": 53,
+      "title": "Web API trajectory — physical figure-eight with the FK view docked in the middle",
+      "recorded_at": "2026-12-02T06:48:15.436024+00:00",
       "output_fps": 4,
-      "palette_colors": 96,
-      "duration_s": 13.25,
-      "bytes": 31463375,
-      "sha256": "ea92ce0fd7640f04918db7a09c9d11ae68b98144b5136939762f63f86cb9f9d0"
+      "palette_colors": 121,
+      "dashboard_page_errors": [],
+      "blocked_requests": [],
+      "original": {
+        "file": "05-web-api-trajectory-4k.gif",
+        "size": [
+          3840,
+          2160
+        ],
+        "frames": 78,
+        "duration_s": 19.5,
+        "bytes": 63178847,
+        "sha256": "2175fcc1055bac843ce9cbb18abffec2b2be0e803d9d7c440db5b36257025d1d"
+      },
+      "playback": {
+        "file": "playback/05-web-api-trajectory.webp",
+        "size": [
+          1920,
+          1080
+        ],
+        "frames": 78,
+        "duration_s": 19.5,
+        "bytes": 2896984,
+        "sha256": "db26a83726db513627be3115c2713f9c82fcd1b53f4a7ed4d666dc11244efb92"
+      },
+      "poster": {
+        "file": "posters/05-web-api-trajectory.webp",
+        "size": [
+          1440,
+          810
+        ],
+        "frames": 1,
+        "duration_s": 0.0,
+        "bytes": 52940,
+        "sha256": "350445abdf21c5c0270c7c2cf53be6a9a15474665f2cde740535479e176b4af0"
+      },
+      "external_operation": {
+        "client": "Mac HTTPS client",
+        "endpoint": "POST /api/operate",
+        "operation": "TRAJECTORY / INLINE",
+        "payload_kind": "CARTESIAN_TARGET",
+        "orientation_mode": "STRICT_POSE",
+        "waypoints": 16,
+        "commanded_duration_s": 16.2,
+        "nominal_shape_size_cm": 12,
+        "result_code": "COMPLETED",
+        "reason": "PATH_COMPLETE",
+        "layout": "Observation | Arm pose | Operator",
+        "recorded_active_frames_with_plan_measurement_and_target": 113,
+        "overlays_cleared": true
+      },
+      "gif_optimization": "Native-resolution GIF with changed-region optimization",
+      "gif_palette_note": "Reserved UI stroke colors and their antialiasing shades to preserve the planned and measured paths."
     },
     {
-      "file": "02-control-and-fk-4k.gif",
-      "width": 3840,
-      "height": 2160,
-      "frames": 57,
+      "title": "Live cameras — shared resolution, layouts and primary view",
+      "recorded_at": "2026-12-02T06:43:17.443080+00:00",
       "output_fps": 4,
       "palette_colors": 96,
-      "duration_s": 14.25,
-      "bytes": 31040818,
-      "sha256": "8ae79a5caef3eb2354cfff56ea13599a4d7eda11999dbb812ea77884adf1df49"
+      "dashboard_page_errors": [],
+      "blocked_requests": [],
+      "original": {
+        "file": "01-live-cameras-4k.gif",
+        "size": [
+          3840,
+          2160
+        ],
+        "frames": 64,
+        "duration_s": 16.0,
+        "bytes": 35740043,
+        "sha256": "fc78640a9b9e7c18a3a4f5b0e47c9fc1fd12b770f0296dc47edd299d288f5f3e"
+      },
+      "playback": {
+        "file": "playback/01-live-cameras.webp",
+        "size": [
+          1920,
+          1080
+        ],
+        "frames": 64,
+        "duration_s": 16.0,
+        "bytes": 1920490,
+        "sha256": "7ba925a2f216473237bc8c1736bbac56102cf8c36f738f74521af2e0d2a6ebb8"
+      },
+      "poster": {
+        "file": "posters/01-live-cameras.webp",
+        "size": [
+          1440,
+          810
+        ],
+        "frames": 1,
+        "duration_s": 0.0,
+        "bytes": 57642,
+        "sha256": "725523744512606052ddc38e47ce846cb3edc3e87573dae355adcf6feb6620f6"
+      },
+      "gif_optimization": "Native-resolution GIF with changed-region optimization"
     },
     {
-      "file": "03-ros-data-flow-4k.gif",
-      "width": 3840,
-      "height": 2160,
-      "frames": 74,
+      "title": "Operator controls — keyboard IK, Gamepad and a resizable FK view",
+      "recorded_at": "2026-12-02T06:43:39.811590+00:00",
+      "output_fps": 4,
+      "palette_colors": 96,
+      "dashboard_page_errors": [],
+      "blocked_requests": [],
+      "original": {
+        "file": "02-control-and-fk-4k.gif",
+        "size": [
+          3840,
+          2160
+        ],
+        "frames": 57,
+        "duration_s": 14.25,
+        "bytes": 32058984,
+        "sha256": "c484f7a9d5e310e356fc5c391ef32dc55a29f025794bcb15eb155a7b19f2acf5"
+      },
+      "playback": {
+        "file": "playback/02-control-and-fk.webp",
+        "size": [
+          1920,
+          1080
+        ],
+        "frames": 57,
+        "duration_s": 14.25,
+        "bytes": 2045626,
+        "sha256": "bf0fb834ab3b312c61664b32fbab3aab16a89d3610855c7cdba03b8dc4521cc6"
+      },
+      "poster": {
+        "file": "posters/02-control-and-fk.webp",
+        "size": [
+          1440,
+          810
+        ],
+        "frames": 1,
+        "duration_s": 0.0,
+        "bytes": 54232,
+        "sha256": "e5cc0f9d9b030a67583b51ed66afd1b9c8811a2746e4e6fa798443f67d1dabe1"
+      },
+      "gif_optimization": "Native-resolution GIF with changed-region optimization"
+    },
+    {
+      "title": "ROS graph — joint-state connections and live traffic",
+      "recorded_at": "2026-12-02T06:43:55.418674+00:00",
       "output_fps": 6,
       "palette_colors": 256,
-      "duration_s": 12.34,
-      "bytes": 1506538,
-      "sha256": "7db4ee6f9a0873b0e9d8133429704589fc4cfcb6b8a37571419ec04d06d67324"
+      "dashboard_page_errors": [],
+      "blocked_requests": [],
+      "original": {
+        "file": "03-ros-data-flow-4k.gif",
+        "size": [
+          3840,
+          2160
+        ],
+        "frames": 61,
+        "duration_s": 10.17,
+        "bytes": 2246154,
+        "sha256": "ecd0a98dd1a13b8d9eac976daa77289ab7ecb35cdc20d84256f016f216c4209a"
+      },
+      "playback": {
+        "file": "playback/03-ros-data-flow.webp",
+        "size": [
+          1920,
+          1080
+        ],
+        "frames": 48,
+        "duration_s": 10.167,
+        "bytes": 274728,
+        "sha256": "28ce4adda6394b4b6159ee26042d63690712ec38bf90efe9773b50194168e266"
+      },
+      "poster": {
+        "file": "posters/03-ros-data-flow.webp",
+        "size": [
+          1440,
+          810
+        ],
+        "frames": 1,
+        "duration_s": 0.0,
+        "bytes": 31640,
+        "sha256": "b15ba112512f379baa4993916a5cd9a928975b327d30774c5ceca2158cfe9ba0"
+      }
+    },
+    {
+      "title": "Synchronized cameras — three input streams, one frame-set topic",
+      "recorded_at": "2026-12-02T06:44:11.672639+00:00",
+      "output_fps": 6,
+      "palette_colors": 256,
+      "dashboard_page_errors": [],
+      "blocked_requests": [],
+      "original": {
+        "file": "04-synchronized-camera-sets-4k.gif",
+        "size": [
+          3840,
+          2160
+        ],
+        "frames": 66,
+        "duration_s": 11.0,
+        "bytes": 1786954,
+        "sha256": "b9590d9b89218ec14f6dd768b79cfa0dc72c414237eb182a3c00eaa474b5dd5f"
+      },
+      "playback": {
+        "file": "playback/04-synchronized-camera-sets.webp",
+        "size": [
+          1920,
+          1080
+        ],
+        "frames": 63,
+        "duration_s": 11.0,
+        "bytes": 289650,
+        "sha256": "ea512d63cd1453e07b02ef61b50ca7e9ba505978b72bf2d82bbd828a0db1cf8a"
+      },
+      "poster": {
+        "file": "posters/04-synchronized-camera-sets.webp",
+        "size": [
+          1440,
+          810
+        ],
+        "frames": 1,
+        "duration_s": 0.0,
+        "bytes": 52894,
+        "sha256": "15f39b4ebbb680b43cf06b49f1596df75c2f442b97ddaa0b25dff7479894cfde"
+      }
     }
   ]
 }
