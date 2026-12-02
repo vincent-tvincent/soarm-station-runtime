@@ -86,8 +86,8 @@ ROS, recordings and policy consumers keep the configured native dimensions.
 The dashboard negotiates a receive-only WebRTC video track per camera over
 authenticated HTTPS. ICE selects an available UDP path and DTLS-SRTP
 protects the media. The Pi creates video frames from its latest cached JPEG
-at the selected preview size. Chrome's caption reports displayed FPS,
-dimensions and the active transport. A new image can be sent as soon as it
+at the selected preview size. The caption reports displayed FPS
+and image dimensions. A new image can be sent as soon as it
 is available, independently of when the browser displays the preceding one.
 
 The gateway uses host ICE candidates on reachable interfaces, including the
@@ -107,6 +107,5 @@ They do not establish delivery to an individual browser.
 
 If a preview cannot establish a working stream, the dashboard can request the
 latest JPEG over authenticated HTTPS. A recovering feed keeps its selected
-resolution, displays **HTTPS** while using that path, and skips duplicate
-capture timestamps. Hover over a reconnecting caption to see the last error.
+resolution and skips duplicate capture timestamps. Hover over a reconnecting caption to see the last error.
 Camera subscriptions stop when the tab or the Operations view is hidden.

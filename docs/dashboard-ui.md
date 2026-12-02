@@ -80,7 +80,7 @@ The workspace tabs occupy the left side of the main header directly; the former
 brand label is removed. Dropdown chevrons use a right inset equal to their
 centered vertical whitespace, including the compact payload and policy controls.
 
-Camera captions show displayed FPS, dimensions and the active transport.
+Camera captions show displayed FPS and image dimensions.
 The dashboard uses a receive-only WebRTC/UDP video stream per camera. If UDP
 is unavailable, it can display pushed JPEGs over a WebSocket or fetch them
 over HTTPS. A silent feed is marked stale after two seconds. Camera recovery

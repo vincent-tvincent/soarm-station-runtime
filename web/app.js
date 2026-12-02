@@ -1578,7 +1578,7 @@ function updateCameras(ids) {
     };
     fig.onpointerup = finishDrag;
     fig.onpointercancel = finishDrag;
-    function displayedFrame(transport, width, height, count = 1) {
+    function displayedFrame(width, height, count = 1) {
       const now = performance.now();
       item.fig.classList.add("has-frame");
       item.fig.classList.remove("stale");
@@ -1593,9 +1593,9 @@ function updateCameras(ids) {
       }
       const rate = item.fps ? number(item.fps) + " FPS" : "Receiving";
       const dimensions = width && height ? ` · ${width} × ${height}` : "";
-      const protocol = transport === "WebRTC" ? "WebRTC/UDP" : transport;
-      const captionText = `${rate}${dimensions} · ${protocol}`;
-      if (status.textContent !== captionText) status.textContent = status.title = captionText;
+      const captionText = rate + dimensions;
+      if (status.textContent !== captionText) status.textContent = captionText;
+      if (status.hasAttribute("title")) status.removeAttribute("title");
     }
     item.onFrame = (frame) => {
       if (cameraFrames.get(id) !== item) return;
@@ -1609,7 +1609,7 @@ function updateCameras(ids) {
         let previousFrame;
         const present = (count) => {
           frame.onVideoFrame();
-          displayedFrame("WebRTC", video.videoWidth, video.videoHeight, count);
+          displayedFrame(video.videoWidth, video.videoHeight, count);
         };
         if (video.requestVideoFrameCallback) {
           const presented = (_now, metadata) => {
@@ -1632,7 +1632,7 @@ function updateCameras(ids) {
               item.lastFrameAt = performance.now();
               item.fig.classList.add("has-frame");
               item.fig.classList.remove("stale");
-              status.textContent = `${video.videoWidth} × ${video.videoHeight} · WebRTC/UDP`;
+              status.textContent = `${video.videoWidth} × ${video.videoHeight}`;
             }
           };
         }
@@ -1643,15 +1643,16 @@ function updateCameras(ids) {
       } else if (frame.url) {
         if (video.srcObject) clearCameraFrame(item);
         img.src = frame.url;
-        displayedFrame(frame.transport, img.naturalWidth, img.naturalHeight);
+        displayedFrame(img.naturalWidth, img.naturalHeight);
       } else if (frame.state) {
         if (video.srcObject) clearCameraFrame(item);
         item.connectionState = frame.state;
         status.textContent = frame.state === "reconnecting"
-          ? (frame.transport === "HTTPS" ? "Recovering via HTTPS…" : "Reconnecting…")
+          ? "Reconnecting…"
           : frame.state === "waiting" ? "Waiting for frames"
           : frame.state === "decode_error" ? "Frame unavailable" : frame.state;
-        status.title = frame.reason || status.textContent;
+        if (frame.reason) status.title = frame.reason;
+        else status.removeAttribute("title");
       }
     };
   }
