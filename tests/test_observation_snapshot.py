@@ -221,3 +221,14 @@ def test_delayed_remap_acknowledgement_keeps_frames_captured_after_its_cutoff():
     assert seen['stamp_ns']==110*MS
     b.clear_camera('wrist',105*MS)
     assert current(b,seen,now=112)
+
+
+@pytest.mark.parametrize("field", ["gripper_percent", "measured_hz"])
+def test_nonfinite_status_invalidates_buffered_snapshot(field):
+    b = ObservationBuffer(CAMERAS, ['arm1'])
+    supply(b, 100)
+    snapshot = group(b)
+    assert snapshot is not None
+    status(b, 105, **{field: float('nan')})
+    assert group(b) is None
+    assert not current(b, snapshot)

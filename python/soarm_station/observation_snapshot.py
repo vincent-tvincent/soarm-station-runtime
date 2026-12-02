@@ -174,6 +174,7 @@ class ObservationBuffer:
             age_ms = status_dict.get('feedback_age_ms', 0)
             valid = (all(isinstance(key, str) and key for key in identity)
                      and isinstance(age_ms, int) and age_ms >= 0
+                     and all(isfinite(status_dict[k]) for k in ('gripper_percent', 'measured_hz') if k in status_dict)
                      and status_dict.get('arm_id', arm_id) == arm_id
                      and status_dict.get('feedback_valid') is True)
             if arm.identity is not None and (identity != arm.identity or valid != arm.valid):
