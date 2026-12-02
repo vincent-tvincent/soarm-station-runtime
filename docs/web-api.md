@@ -260,6 +260,15 @@ Call `enable_control(arm_id)` deliberately before starting. `start_operation` do
 
 For INLINE, feedback need not be stream-ready. Poll until `done: true`; inspect `result.execution_completed`, `result.result_code`, `result.reason` and `result.task_outcome`. HTTP acceptance is not physical completion, and execution completion does not establish task success. The gateway retains a bounded in-memory operation map, so this is not durable run history. A dashboard restart can lose polling handles.
 
+For a DIRECT or TRAJECTORY timed path, both results below confirm dispatch of the final reference and retain the owner's motion permission. The gripper participates in the tolerance check when the path explicitly commands it.
+
+| `result_code / reason` | Meaning |
+| --- | --- |
+| `COMPLETED / PATH_COMPLETE` | Fresh encoder readings were within the configured endpoint tolerances. |
+| `COMPLETED / PATH_DISPATCHED_UNSETTLED` | The settling window elapsed with an encoder reading outside tolerance. The final reference remains applied. Read the measured joints, gripper and FK before choosing the next operation. |
+
+In both cases `execution_completed` is true and `task_outcome` is `UNKNOWN`. An explicit operation deadline, lost feedback or a hardware fault still has its own terminal result.
+
 Normal healthy INLINE completion retains the owner's permission. Explicit hold/disable ends that authority. `/api/hold` is arm-wide rather than scoped to a request ID; use it deliberately for the intended arm, not as unconditional cleanup for a stale client after another operator has taken over. Do not blindly repeat an operation POST after a network timeout: reconcile current state first, because the earlier request may already have been admitted.
 
 ## Operation payloads
@@ -421,7 +430,7 @@ The host supplies approximately 250-ms windows. Track their usable lifetime agai
 3. POST frames to `/api/stream` with the same envelope as above and `operator_session_id`. Use `MODEL_TASK` + `{instruction}` or `JOINT_TRAJECTORY` + `{points}`.
 4. For every new semantic command, supply a positive increasing `semantic_revision`. Retrying the current intent preserves its revision, `input_id` and body while using a new transport sequence and current window. Retired revisions cannot be replayed.
 5. Check feedback `last_accepted_input_id` / `last_accepted_semantic_revision` before treating an update as accepted. Continue current-window HEARTBEAT frames while a sparse instruction/path remains active, even when its content has not changed. The bundled client uses approximately 100-ms heartbeats.
-6. Send END through the current stream or deliberately hold the arm to finish. A completed STREAM path waits at its settled endpoint for a later replacement; it does not implicitly close the stream.
+6. A STREAM trajectory keeps its final reference and accepts replacements. `feedback.reason = PATH_DISPATCHED_UNSETTLED` reports an endpoint outside tolerance after the settling window. It clears on convergence or an accepted replacement. Continue heartbeats and use the acknowledged revision and input ID to track acceptance. Send END or deliberately hold the arm to finish.
 
 `/api/stream` returning `{"forwarded":true}` is not an acceptance receipt. `/ws/control` rejects MODEL and TRAJECTORY opening goals; do not send those modes there. An external instruction generator can run at its own semantic cadence while its transport maintains the active source.
 

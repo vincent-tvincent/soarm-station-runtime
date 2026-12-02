@@ -388,7 +388,7 @@ class ArmController:
                     'last_accepted_input_id':self.last_input,'last_applied_input_id':self.last_applied,
                     'intent_generation':self.generation,'last_sequence':self.last_sequence,
                     'last_accepted_semantic_revision':self.semantic_revision,
-                    'reason':self.last_input_error or self.stats.get('pause_reason','')}
+                    'reason':self.last_input_error or self.stats.get('pause_reason','') or self.op.get('endpoint_warning','')}
     def prepare_jog(self):
         # Load outside the motor lock. A model is used only by this arm's tick.
         with self.jog_prepare_lock:
@@ -475,7 +475,7 @@ class ArmController:
                         self.op['jog_until'] = self.windows[frame['window_id']]
                         self.target = None
                 elif kind=='TRAJECTORY':
-                    self.path=path;self.op['start']=t;self.op['endpoint_reached']=False
+                    self.path=path;self.op['start']=t;self.op.pop('endpoint_warning',None)
                     self.op['requires_gripper_settle']=any('gripper' in point for point in body['points'])
                 else:self.op['instruction']=instruction;self.target=None
                 if kind!='DIRECT':self.semantic_revision=revision;self.semantic_record=(identifier,fingerprint)
@@ -571,11 +571,29 @@ class ArmController:
             self.commanded_q=dict(applied);self.commanded_gripper=actual_g
             self.last_write=t;self.last_applied=self.last_input;self.phase='ACTIVE'
             if self.path and t-op['start']>=self.path[-1][0]:
-                goal_dispatched=all(abs(q[n]-applied[n])<.002 for n in q) and abs(g-actual_g)<.2
-                if goal_dispatched and all(abs(q[j['name']]-self.q[j['name']])<j.get('goal_tolerance_rad',.03) for j in self.config['joints']) and (not op.get('requires_gripper_settle',True) or abs(g-self.gripper)<self.config.get('gripper',{}).get('goal_tolerance_percent',3.)):
-                    if op['mode']=='INLINE':self._complete('PATH_COMPLETE')
-                    else:op['endpoint_reached']=True
-                elif not op.get('endpoint_reached',False) and t-op['start']>self.path[-1][0]+self.limits.get('settle_timeout_s',2.): self._hold('TRACKING_TIMEOUT')
+                self._check_path_endpoint(t)
+
+    def _check_path_endpoint(self, t):
+        end_time, goal, gripper = self.path[-1]
+        if (any(abs(self.commanded_q[name] - value) > 1e-9 for name, value in goal.items())
+                or abs(self.commanded_gripper - gripper) > 1e-9):
+            return  # The velocity limiter is still advancing the reference.
+        joints_settled = all(
+            abs(goal[j['name']] - self.q[j['name']]) < j.get('goal_tolerance_rad', .03)
+            for j in self.config['joints'])
+        gripper_settled = (not self.op.get('requires_gripper_settle', True) or
+                           abs(gripper - self.gripper) < self.config.get('gripper', {}).get('goal_tolerance_percent', 3.))
+        if joints_settled and gripper_settled:
+            reason = 'PATH_COMPLETE'
+        elif t - self.op['start'] >= end_time + self.limits.get('settle_timeout_s', 2.):
+            reason = 'PATH_DISPATCHED_UNSETTLED'
+        else:
+            return
+        if self.op['mode'] == 'INLINE':
+            self._complete(reason)
+        else:
+            self.op['endpoint_warning'] = '' if reason == 'PATH_COMPLETE' else reason
+
     def _limit(self,target,gripper,t,dt):
         previous=self.commanded_q if self.commanded_q is not None else self.q
         previous_g=self.commanded_gripper if self.commanded_gripper is not None else self.gripper

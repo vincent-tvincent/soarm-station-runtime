@@ -25,6 +25,8 @@ const finite = (value, label) => {
   return value;
 };
 const noop = () => {};
+const UNSETTLED_ENDPOINT = "PATH_DISPATCHED_UNSETTLED";
+const endpointWarning = "Final target sent. Measured position is outside tolerance.";
 const allowedKeys = (value, keys, label = "Payload") => {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new StationError(`${label} must be an object`, "INVALID_INPUT");
@@ -1095,6 +1097,8 @@ export class StationClient {
     }
     if (op.pickupIds?.has(op.acceptedInputId)) op.pickedUp = true;
     const pending = op.pending;
+    const unsettled = feedback.reason === UNSETTLED_ENDPOINT;
+    const inputReason = unsettled ? "" : feedback.reason || "";
     if (
       pending &&
       op.acceptedRevision === pending.revision &&
@@ -1110,12 +1114,12 @@ export class StationClient {
       pending &&
       (op.acceptedRevision > pending.revision ||
         (pending.sent &&
-          feedback.reason &&
-          feedback.reason !== pending.initialReason))
+          inputReason &&
+          inputReason !== pending.initialReason))
     ) {
       op.pending = null;
       const error = new StationError(
-        feedback.reason || "Input superseded by a newer revision",
+        inputReason || "Input superseded by a newer revision",
         "INPUT_REJECTED",
       );
       pending.reject(error);
@@ -1124,9 +1128,9 @@ export class StationClient {
         detail: `${error.message}. The previous accepted intent may remain active.`,
       });
     }
-    op.lastReason = feedback.reason || "";
+    op.lastReason = inputReason;
     const { window_id, window_valid_for_ms, ...publicFeedback } = feedback;
-    this._operationEvent(op, "feedback", { feedback: publicFeedback });
+    this._operationEvent(op, "feedback", { feedback: publicFeedback, detail: unsettled ? endpointWarning : "" });
     if (op.initialPayload && op.grant && !op.ending && this._active === op) {
       const payload = op.initialPayload;
       op.initialPayload = null;
@@ -1536,7 +1540,7 @@ export class StationClient {
       this._ownedArms.delete(op.armId);
     this._operationEvent(op, "result", {
       result,
-      detail: result?.reason || "",
+      detail: result?.reason === UNSETTLED_ENDPOINT ? endpointWarning : result?.reason || "",
     });
     op.finished.resolve(result);
     this._clearOperation(op, "operation_result");

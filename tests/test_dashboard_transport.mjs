@@ -748,6 +748,24 @@ test("sparse retry keeps canonical input/revision, uses fresh transport identity
   await f.client.disconnect();
 });
 
+test("a tracking advisory leaves a pending trajectory replacement eligible for acknowledgement", async () => {
+  const f = fixture();
+  await f.client.connect(TOKEN);
+  f.setAutoAck(false);
+  const operation = await f.client.submit("arm1", "TRAJECTORY", "STREAM");
+  await f.clock.advance(60);
+  const update = f.client.updateStream(trajectory());
+  f.operations.get(operation.requestId).reason = "PATH_DISPATCHED_UNSETTLED";
+  await f.clock.advance(100);
+  assert.ok(f.client.currentOperation.pendingInputId);
+  assert.ok(f.events.some(e => e.feedback?.reason === "PATH_DISPATCHED_UNSETTLED" && e.detail.includes("outside tolerance")));
+  f.setAutoAck(true);
+  await f.clock.advance(350);
+  assert.equal((await update).semanticRevision, 1);
+  assert.equal(f.client.currentOperation.requestId, operation.requestId);
+  await f.client.disconnect();
+});
+
 test("missing sparse ACK retires only the unconfirmed update while scoped status and the operation continue", async () => {
   const f = fixture({ ackTimeoutMs: 300 });
   await f.client.connect(TOKEN);

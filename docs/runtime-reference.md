@@ -106,7 +106,7 @@ Stream frames retain host-issued admission windows, increasing sequence numbers 
 
 Sparse MODEL/TRAJECTORY stream commands require a positive monotonic `semantic_revision`. A higher valid revision replaces intent; a retry of the current revision preserves its input ID/body and does not restart it. Retired revisions cannot execute again. DIRECT producers use latest-only targets without this field. A rebuilt interface definition is required when changing ROS participants across protocol versions.
 
-Trajectory replacements begin from the admitted commanded reference, rather than lagging measurements. A STREAM trajectory remains active at its settled endpoint and can accept a later replacement. This supports bounded path replacement; it is not a general rolling-chunk scheduler. Body-only trajectories preserve the existing gripper grasp reference. Expected gripper contact does not automatically freeze body advancement.
+Trajectory replacements begin from the admitted commanded reference. A STREAM trajectory keeps its final reference and accepts replacements while a measured endpoint is outside tolerance. Body-only trajectories preserve the existing gripper grasp reference. Expected gripper contact does not automatically freeze body advancement.
 
 A 100-Hz per-arm loop owns final dispatch with velocity slew for smooth motion. There is no measured-position lead cap or tracking-error shutdown. Tracking lag/stall remains visible as diagnostics. Default joint completion tolerance is 0.03 rad, configurable per joint. Model timing follows the policy's trained cadence. Camera decoding and model work remain outside the device thread. Shutdown/hold preserves support torque.
 
@@ -122,6 +122,8 @@ Per-arm `operation_limits` supports:
 | `max_model_step_duration_s` | 3600 |
 | `settle_timeout_s` | 2 |
 | `max_stream_duration_s` | `null`; applies only to MODEL/TRAJECTORY, not DIRECT |
+
+`settle_timeout_s` is the observation window after the final scheduled waypoint. Once the final reference has been sent, an INLINE path outside tolerance at the end of that window returns `COMPLETED / PATH_DISPATCHED_UNSETTLED` with the target, torque and permission retained. A STREAM path reports the same reason in feedback and remains active. The reported miss clears if the measurements converge or a replacement is accepted. The controller still enforces operation deadlines, input liveness, feedback freshness and hardware errors.
 
 Legacy `max_target_lead_rad` and `tracking_timeout_s` fields no longer impose motion gates. The servo controller enforces its configured angle range. Station does not reject or clamp body targets against YAML or URDF angle bounds. Optional `display_min_rad`/`display_max_rad` (and legacy min/max metadata) only describe a UI/model extent; SO-101 resource ranges are derived from the unchanged, startup-verified servo calibration. Resource descriptors explicitly report `range_enforced: false`. Numeric entry and slider display ranges can extend beyond that extent; finite values, correct joint names/units and representable motor packets remain required.
 

@@ -97,11 +97,54 @@ def test_tracking_timeouts_and_old_lead_settings_are_ignored_even_for_model_limi
     assert all(value>=.75-1e-9 for value in arm.commanded_q.values())
 
 
-def test_autonomous_liveness_and_finite_completion_deadlines_remain(setup):
+def test_trajectory_liveness_and_explicit_operation_deadline_still_hold(setup):
     arm,clock=setup;begin(arm,'TRAJECTORY')
     tick(arm,clock,.7)
     assert arm.op is None and arm.error=='OPERATION_OR_LIVENESS_EXPIRED'
-    arm._finish_hold();begin(arm,'TRAJECTORY','INLINE',points=[point(arm,.2,1.)])
-    for _ in range(100):tick(arm,clock,.03,follow=False)
-    tick(arm,clock,.1,follow=False)
-    assert arm.op is None and arm.error=='TRACKING_TIMEOUT'
+    arm._finish_hold()
+    begin(arm,'TRAJECTORY','INLINE',points=[point(arm,.2,1.)],duration_s=1.2)
+    for _ in range(41):tick(arm,clock,.03,follow=False)
+    assert arm.op is None and not arm.permission and arm.error=='OPERATION_OR_LIVENESS_EXPIRED'
+
+
+@pytest.mark.parametrize('kind,lagging', [('DIRECT','shoulder_lift'), ('TRAJECTORY','shoulder_lift'), ('DIRECT','gripper')])
+def test_dispatched_inline_endpoint_miss_preserves_owner_and_reports_outcome(setup,kind,lagging):
+    arm,clock=setup
+    goal=point(arm,.2,1.)
+    operation=begin(arm,kind,'INLINE',points=[goal])['operation_id']
+    for _ in range(99):
+        arm.q=dict(arm.backend.q)
+        if lagging=='gripper':arm.gripper=40.
+        else:arm.q[lagging]-=.06
+        tick(arm,clock,.03,follow=False)
+    assert arm.op and arm.permission  # Still inside the two-second settling interval.
+    for _ in range(3):tick(arm,clock,.03,follow=False)
+    assert arm.completed[operation]=={'operation_id':operation,'result_code':'COMPLETED',
+        'execution_completed':True,'reason':'PATH_DISPATCHED_UNSETTLED','task_outcome':'UNKNOWN'}
+    assert operation in arm.result_ready and arm.op is None and arm.phase=='IDLE'
+    assert arm.permission and arm.principal=='owner' and arm.health_data['torque']=='ON'
+    assert arm.commanded_q==pytest.approx(goal['positions']) and arm.commanded_gripper==goal['gripper']
+    next_operation=begin(arm,kind,'INLINE',enable=False,points=[point(arm,.1,.5)])['operation_id']
+    for _ in range(60):tick(arm,clock,.01)
+    assert arm.completed[next_operation]['reason']=='PATH_COMPLETE'
+
+
+def test_settling_warning_requires_the_final_reference_to_have_been_sent(setup):
+    arm,clock=setup
+    arm.limits['settle_timeout_s']=0.
+    goal=point(arm,.2,.2)
+    operation=begin(arm,'DIRECT','INLINE',points=[goal])['operation_id']
+    tick(arm,clock,.25,follow=False)  # Reference slew advances by at most 30 ms per tick.
+    assert arm.commanded_q['shoulder_lift']<.2 and arm.op and operation not in arm.completed
+    for _ in range(6):tick(arm,clock,.03,follow=False)
+    assert arm.commanded_q==pytest.approx(goal['positions'])
+    assert arm.completed[operation]['reason']=='PATH_DISPATCHED_UNSETTLED'
+
+
+def test_stale_measurement_at_settling_deadline_still_holds(setup):
+    arm,clock=setup
+    operation=begin(arm,'DIRECT','INLINE',points=[point(arm,.2,.5)])['operation_id']
+    for _ in range(78):tick(arm,clock,.03,follow=False)
+    clock.advance(.20)
+    arm._tick(clock(),.01)
+    assert arm.completed[operation]['reason']=='FEEDBACK_EXPIRED' and not arm.permission

@@ -134,17 +134,25 @@ def test_one_grant_two_completed_inline_actions_preserve_reference(setup):
     assert all(arm.commanded_q[n]>=reference[n] for n in reference)
     assert arm.principal=='owner'
 
-def test_stream_endpoint_does_not_finish_or_use_ancient_settle_timer(setup):
+def test_unsettled_stream_warns_recovers_and_accepts_replacement(setup):
     arm,clock=setup;begin(arm,'TRAJECTORY')
-    arm.input(frame(arm,{'points':[point(arm,.02,.2)]},revision=1))
-    for _ in range(40):
-        arm.input(frame(arm,kind='HEARTBEAT'));tick(arm,clock,.1)
-    assert arm.op and arm.op['endpoint_reached'] and arm.permission
-    arm.q={n:-.011 for n in arm.q};arm.sample_time=clock()
-    arm.input(frame(arm,kind='HEARTBEAT'));tick(arm,clock,.01,follow=False)
-    assert arm.op and arm.permission
-    arm.input(frame(arm,{'points':[point(arm,.03,.2)]},revision=2))
-    assert not arm.op['endpoint_reached']
+    operation=arm.op['operation_id']
+    arm.input(frame(arm,{'points':[point(arm,.2,.2)]},revision=1))
+    for _ in range(80):
+        arm.input(frame(arm,kind='HEARTBEAT'));tick(arm,clock,.03,follow=False)
+    assert arm.feedback()['reason']=='PATH_DISPATCHED_UNSETTLED'
+    assert arm.op['operation_id']==operation and arm.phase=='ACTIVE' and arm.permission
+    tick(arm,clock)
+    assert arm.feedback()['reason']==''
+    arm.q['shoulder_lift']-=.1
+    tick(arm,clock,.01,follow=False)
+    assert arm.feedback()['reason']=='PATH_DISPATCHED_UNSETTLED'
+    arm.input(frame(arm,{'points':[point(arm,.1,.2)]},revision=2))
+    assert arm.feedback()['reason']=='' and arm.semantic_revision==2
+    for _ in range(30):tick(arm,clock)
+    assert arm.op['operation_id']==operation and arm.permission and arm.commanded_q==pytest.approx(arm.q)
+    arm.input(frame(arm,kind='END'))
+    assert not arm.permission and arm.completed[operation]['reason']=='STREAM_END'
 
 def test_stream_replacement_under_lag_advances_from_commanded_reference(setup):
     arm,clock=setup;begin(arm,'TRAJECTORY')
