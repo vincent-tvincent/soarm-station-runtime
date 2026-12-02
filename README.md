@@ -1,5 +1,9 @@
 # SO-Arm Station Runtime
 
+![Live Pi dashboard showing a physical SO-101 picking up a gray cube and placing it in the tray](docs/demos/06-agent-cube-placement.gif)
+
+**Camera-guided cube placement.** Given a reference image, a GPT-6.2 Astra agent used the Station web API to find the gray cube behind the nearer orange figure. The figure tipped on the first approach. The agent withdrew, approached from the opposite side, and verified the cube lifted with the jaws before placing it beside the other two pieces. This dashboard recording plays at 4× speed during arm motion and 24× between moves.
+
 SO-Arm Station is a ROS 2 application for operating configurable sets of cameras and independent robot arms on Linux. It provides joint control, timed trajectories, learned-policy execution, camera streaming, a private-network web dashboard, and persistent telemetry. SO-101 is the current hardware adapter; mock arms and cameras support development without devices.
 
 The robot host serves the operator interface. Keyboard, gamepad, camera and policy controls run in the web dashboard. A USB leader pairs directly in a browser that supports Web Serial. [Leader setup](docs/leader-input.md)
