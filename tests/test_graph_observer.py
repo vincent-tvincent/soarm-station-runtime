@@ -84,6 +84,7 @@ def test_explicit_sampling_counts_bytes_only_expires_and_keeps_bounded_history()
 def test_sampler_limits_unknown_types_high_bandwidth_concurrency_and_byte_budget():
     node,clock,sampler,_=setup()
     assert not sampler.request('/camera',['sensor_msgs/msg/Image'])['accepted']
+    assert not sampler.request('/observation',['soarm_station_interfaces/msg/ObservationSnapshot'])['accepted']
     assert node.subscriptions==[]
     assert sampler.request('/a',['std_msgs/msg/String'])['accepted']
     assert sampler.request('/b',['std_msgs/msg/String'])['accepted']

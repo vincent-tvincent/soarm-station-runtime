@@ -132,6 +132,7 @@ An external application can use HTTPS/WSS without installing ROS or LeRobot. Kee
 | An already planned joint path | `TRAJECTORY` + `INLINE`, or HTTP `STREAM` for successive path replacements. |
 | A trained ACT policy | Prepare a local/remote execution profile, then start `MODEL` using its returned `runtime_profile_id`. ACT normally has no language instruction. |
 | A VLA instruction or sequence of instructions | `MODEL` + `INLINE` for bounded steps, or HTTP `STREAM` with acknowledged instruction revisions. |
+| One time-matched observation for inference | `GET /api/arms/{arm_id}/observation` returns the images and arm feedback in one call. |
 | Camera images, measured joints or system health | `/ws/camera/{camera_id}`, `/api/cameras/{camera_id}.jpg`, `/api/status` and `/api/resources`. |
 
 The normal control sequence is **discover resources → read current state → explicitly grant permission → start an operation → consume feedback → stop/hold when finished**. Use the same client-generated `operator_session_id` for permission, operation and stream requests. Read `runtime_boot_id` and `controller_session` from current `/api/status`; do not hard-code them. Resource IDs and joint names come from `/api/resources`. Body joints use radians; the gripper uses a separate calibrated percentage, 0 closed / 100 open.
@@ -170,6 +171,7 @@ Paths below are relative to the gateway. `{arm_id}`, `{camera_id}`, `{host_id}` 
 | GET | `/api/resources` | Arms, named joints/limits, cameras, capabilities and registered runtime policy IDs. |
 | GET | `/api/status` | Cached measured arm/joint/per-motor state, camera IDs, inference, workflows, events and upload status. |
 | GET | `/api/history` | Telemetry query: `?arm={arm_id}&after={sequence}&limit={count}`; at most 500 rows per request. |
+| GET | `/api/arms/{arm_id}/observation` | One time-matched set of camera JPEGs, measured joints and arm status for an external client. [Timing and example](docs/web-api.md#time-matched-observations) |
 | GET | `/api/cameras/{camera_id}.jpg` | Latest JPEG; source timestamp in `X-Source-Time-Ns`. |
 | WSS | `/ws/camera/{camera_id}` | New camera frames as binary JPEG messages; no camera-device ownership transfer. |
 | GET | `/api/v1/ros/graph` | Discovered ROS nodes, topics, services, actions, QoS and sampling metadata. Alias: `/api/graph`. |

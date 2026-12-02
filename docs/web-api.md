@@ -78,6 +78,59 @@ Read joint names/limits, arm IDs and camera IDs from `/api/resources`. Status bo
 
 Units are radians for body joints, metres for Cartesian positions, XYZW for quaternions, seconds for HTTP durations, and calibrated percent for the separate gripper (0 closed / 100 open). MODEL outputs are adapted using the trained profile contract, not assumed to use those units directly.
 
+## Time-matched observations
+
+An external AI or controller can read `GET /api/arms/{arm_id}/observation`
+to get one JPEG from each configured camera, the named measured joint
+positions, and the arm status (including measured gripper opening) in one
+response. Each camera keeps capturing at its own rate. For the newest view
+from a single camera, use `/ws/camera/{camera_id}` or
+`GET /api/cameras/{camera_id}.jpg`.
+
+| Integer query parameter | Default | Range | Meaning |
+|---|---:|---:|---|
+| `max_skew_ms` | 25 | 0–100 | Maximum difference between the oldest and newest source stamps in one set. Zero requests an exact match. |
+| `max_age_ms` | 250 | 1–1000 | Maximum age of the oldest sample, measured on the Pi. |
+| `wait_ms` | 0 | 0–1000 | How long this request can wait for a qualifying set if none is available immediately. |
+
+Using the authenticated `api()` helper above:
+
+```python
+import base64
+from urllib.error import HTTPError
+
+try:
+    obs = api("/api/arms/arm1/observation?max_skew_ms=25&max_age_ms=250&wait_ms=300")
+except HTTPError as error:
+    if error.code != 503:
+        raise
+    print("No complete observation within the requested timing limits.")
+else:
+    images = {f["camera_id"]: base64.b64decode(f["data_base64"]) for f in obs["frames"]}
+    joints = dict(zip(obs["joint_state"]["name"], obs["joint_state"]["position"]))
+    print(obs["stamp_ns"], obs["span_ns"] / 1e6, joints, obs["arm_status"]["gripper_percent"])
+```
+
+`stamp_ns` and each frame's `stamp_ns` are decimal strings to preserve
+nanosecond precision in JavaScript. `span_ns` is the measured spread in
+nanoseconds. Each frame retains its optical `frame_id`; `joint_state` and
+`arm_status` retain their original ROS headers. Two callers can receive the
+same still-fresh set. A read does not consume frames. HTTP 503 indicates a
+complete fresh set is unavailable; 400 indicates invalid parameters and 404
+an unknown arm.
+
+The camera stamp records when the Pi returned from the camera read. The
+joint stamp records encoder sampling. The status header records publication,
+and `arm_status.feedback_age_ms` describes the age of its motor feedback.
+The timing bound applies to those stamps. Verifying simultaneous exposure
+would require sensor timing measurements.
+
+For ROS clients, each successful API read can publish the same observation
+to `/soarm_station/arms/{arm_id}/observation` when there is a subscriber.
+Subscribe with sensor-data QoS to `soarm_station_interfaces/msg/ObservationSnapshot`
+to receive the original JPEG bytes in each frame's `image` field. The ordinary
+camera topics and dashboard previews continue independently.
+
 ## Torque control
 
 `POST /api/torque` changes motor holding torque independently of control permission:

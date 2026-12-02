@@ -1,4 +1,5 @@
 import asyncio
+from array import array
 import copy
 import json
 import inspect
@@ -12,15 +13,19 @@ from aiohttp import web
 from rclpy.action import ActionClient
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rosidl_runtime_py.convert import message_to_ordereddict
+from rosidl_runtime_py.set_message import set_message_fields
 from sensor_msgs.msg import JointState,CompressedImage
 from diagnostic_msgs.msg import DiagnosticArray
 from soarm_station_interfaces.msg import OperationStatus,OperationInput,Event,UploadStatus,WorkflowStatus,WorkflowDecision
+from soarm_station_interfaces.msg import ObservationCameraFrame, ObservationSnapshot
 from soarm_station_interfaces.srv import SetControlPermission,SetTorque,Hold,QueryHistory
 from soarm_station_interfaces.action import ExecuteOperation,ExecuteWorkflow
 from .conversion import goal_from_dict,stream_from_dict
-from .common import BaseNode,STATE,SENSOR,run,topic
+from .common import BaseNode,STATE,SENSOR,run,topic,stamp_ns
 from soarm_station.dashboard_data import resources,render_motors,validate_motor_record
 from soarm_station.graph_observer import GraphObserver
+from soarm_station.observation_snapshot import ObservationBuffer
+from soarm_station.observation_http import observation_response
 from soarm_station.rpc_trace import RpcTraceClient,rpc_trace_socket
 from soarm_station.subscription_activity import SubscriptionActivity,observe_subscription
 from soarm_station.web_access import dashboard_access_middleware
@@ -123,8 +128,13 @@ class DashboardNode(BaseNode):
         self.command=self.create_publisher(OperationInput,'/soarm_station/lerobot/command_stream',SENSOR)
         def subscribe(message_type,name,callback,qos):
             return observe_subscription(self.subscription_activity,self.create_subscription,message_type,name,callback,qos)
+        self.observations = ObservationBuffer([c['id'] for c in self.config['cameras']],
+                                              [a['id'] for a in self.config['arms']])
+        self.observation_pubs = {}
         for a in self.config['arms']:
-            n=a['id'];subscribe(JointState,topic(n,'joint_states'),lambda m,n=n:self.joints.__setitem__(n,asdict(m)),SENSOR)
+            n=a['id']
+            self.observation_pubs[n] = self.create_publisher(ObservationSnapshot, topic(n, 'observation'), SENSOR)
+            subscribe(JointState,topic(n,'joint_states'),lambda m,n=n:self.receive_joints(n,m),SENSOR)
             subscribe(OperationStatus,topic(n,'lerobot/status'),lambda m,n=n:self.receive_state(n,m),STATE)
             subscribe(DiagnosticArray,topic(n,'lerobot/inference_status'),lambda m,n=n:self.inference.__setitem__(n,asdict(m)),STATE)
         for c in self.config['cameras']:
@@ -138,8 +148,14 @@ class DashboardNode(BaseNode):
         self.graph_observer.start()
         self.loop=asyncio.new_event_loop();self.thread=threading.Thread(target=self.serve,daemon=True);self.thread.start()
     def event(self,m):self.events.append(asdict(m));self.events=self.events[-100:]
+    def receive_joints(self,name,message):
+        self.joints[name] = asdict(message)
+        stamp = message.header.stamp
+        self.observations.add_joints(name, stamp.sec * 10**9 + stamp.nanosec, self.joints[name])
     def receive_state(self,name,message):
         self.states[name]=asdict(message)
+        stamp = message.header.stamp
+        self.observations.add_status(name, stamp.sec * 10**9 + stamp.nanosec, self.states[name])
         self.source_receipt('controller:'+name,message.header.stamp)
     def source_receipt(self,key,stamp):
         age=(time.time_ns()-(stamp.sec*10**9+stamp.nanosec))/1e9
@@ -148,7 +164,9 @@ class DashboardNode(BaseNode):
     def receive_image(self,name,message):
         stamp=message.header.stamp.sec*10**9+message.header.stamp.nanosec
         if stamp < self.camera_cutoffs.get(name, 0):return
-        self.images[name]=(bytes(message.data),stamp)
+        data = bytes(message.data)
+        self.images[name] = (data, stamp)
+        self.observations.add_camera(name, stamp, message.header.frame_id, data)
         # Readiness is about new source frames, not repeated cached publications.
         self.source_receipt('image:'+name,message.header.stamp)
     def component_health(self,message):
@@ -177,6 +195,7 @@ class DashboardNode(BaseNode):
         if not hasattr(self,'operation_requests'):self.operation_requests=OperationRequests()
         app=web.Application(middlewares=[dashboard_access_middleware(self.config.get('web',{}),token)],client_max_size=262144)
         app.router.add_get('/',self.index);app.router.add_get('/api/status',self.status);app.router.add_get('/api/history',self.history)
+        app.router.add_get('/api/arms/{arm_id}/observation',self.observation,allow_head=False)
         app.router.add_post('/api/permission',self.permission);app.router.add_post('/api/hold',self.hold)
         app.router.add_post('/api/torque',self.torque)
         app.router.add_post('/api/stream',self.stream_input);app.router.add_post('/api/operate',self.operate);app.router.add_get('/api/operations/{id}',self.operation_status)
@@ -203,7 +222,9 @@ class DashboardNode(BaseNode):
             except (OSError, EOFError):
                 raise web.HTTPServiceUnavailable(text='Camera owner is unavailable.')
             for role, cutoff in result.get('changed_at_ns', {}).items():
-                self.camera_cutoffs[role] = max(self.camera_cutoffs.get(role, 0), cutoff)
+                if cutoff > self.camera_cutoffs.get(role, 0):
+                    self.observations.clear_camera(role, cutoff)
+                    self.camera_cutoffs[role] = cutoff
                 # Keep any first frame that already arrived from the replacement.
                 if self.images.get(role, (None, 0))[1] < cutoff:
                     self.images.pop(role, None)
@@ -389,6 +410,31 @@ class DashboardNode(BaseNode):
     async def start_workflow(self,r):
         b=await r.json();g=ExecuteWorkflow.Goal();g.context.schema_version=1;g.context.arm_id=b['arm_id'];g.context.operator_session_id=b.get('operator_session_id','browser');g.definition_id=b['definition_id']
         h=await resolved(self.workflow.send_goal_async(g));return web.json_response({'accepted':h.accepted})
+    def prepare_observation_publication(self, arm_id, sample):
+        publisher = self.observation_pubs[arm_id]
+        if not publisher.get_subscription_count():
+            return None
+        msg = ObservationSnapshot()
+        msg.schema_version = 1
+        msg.arm_id = arm_id
+        stamp_ns(msg.header.stamp, sample['stamp_ns'])
+        msg.span_ns = sample['span_ns']
+        set_message_fields(msg.joint_state, sample['joint_state'])
+        set_message_fields(msg.arm_status, sample['arm_status'])
+        for camera_id, frame in sample['cameras'].items():
+            entry = ObservationCameraFrame()
+            entry.camera_id = camera_id
+            entry.image.format = 'jpeg'
+            entry.image.header.frame_id = frame['frame_id']
+            stamp_ns(entry.image.header.stamp, frame['stamp_ns'])
+            entry.image.data = array('B', frame['jpeg'])
+            msg.frames.append(entry)
+        return lambda: publisher.publish(msg)
+
+    async def observation(self, request):
+        return await observation_response(request, self.observations, self.observation_pubs,
+                                          bool(self.config['cameras']), self.prepare_observation_publication)
+
     async def image(self,r):
         role = r.match_info['id']
         size = requested_preview_size(r.query)
