@@ -145,3 +145,26 @@ def test_ros_frame_headers_sensor_payloads_and_status_roundtrip():
     assert bytes(msg.frames[0].image.data) == data['cameras']['wrist']['jpeg']
     assert msg.frames[0].image.header.frame_id == 'wrist_optical'
     assert msg.frames[0].image.header.stamp.nanosec == 123456795
+
+
+def test_scoped_hold_evidence_is_http_metadata_only():
+    from soarm_station.hold_receipts import ScopedHoldHistory
+    cache = ScopedHoldHistory()
+    b = Buffer()
+    b.sample = sample()
+    status = b.sample['arm_status']
+    ts = time.time_ns()
+    status.update(header={'stamp': {'sec':ts//1_000_000_000,'nanosec':ts%1_000_000_000}},
+                  controller_session='session',operation_epoch=125,operation_id='',permission=False,
+                  sample_sequence=12,phase='HOLD',fault='SOURCE_STOP',feedback_age_ms=3)
+    record = dict(arm_id='arm1',runtime_boot_id='boot1',controller_session='session',
+                  operation_epoch=125,previous_operation_id=None,reason='SOURCE_STOP',confirmed_sequence=11)
+    cache.remember(dict(arm_id='arm1',controller_session='session',operation_id=None),
+                   dict(success=True,message='SOURCE_STOP',hold_receipt=record))
+    published=[]
+    result=asyncio.run(observation_response(request(),b,['arm1'],True,
+                       lambda arm, snapshot: lambda: published.append(snapshot),cache))
+    view=json.loads(result.body)['arm_status']
+    assert view['confirmed_scoped_hold']['scope']=='idle_grant' and view['fault']=='SOURCE_STOP'
+    assert view['permission'] is False
+    assert 'confirmed_scoped_hold' not in published[0]['arm_status']

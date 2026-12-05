@@ -427,3 +427,31 @@ def test_torque_http_rejects_malformed_requests_before_dispatch(body):
     class Request:
         async def json(self):return body
     with pytest.raises(ValueError):asyncio.run(DashboardNode.torque(types.SimpleNamespace(),Request()))
+
+
+def test_scoped_http_hold_receipt_is_exposed_without_changing_stop_state():
+    import time
+    from soarm_station.hold_receipts import ScopedHoldHistory
+    raw = dict(arm_id='arm1',runtime_boot_id='boot',controller_session='session',
+               operation_id='',operation_epoch=125,phase='HOLD',permission=False,
+               feedback_valid=True,feedback_age_ms=3,fault='SOURCE_STOP',sample_sequence=202)
+    sec,ns = divmod(time.time_ns(),1_000_000_000)
+    raw['header']={'stamp':{'sec':sec,'nanosec':ns}}
+    evidence = dict(arm_id='arm1',runtime_boot_id='boot',controller_session='session',
+                    operation_epoch=125,previous_operation_id=None,reason='SOURCE_STOP',confirmed_sequence=201)
+    async def scoped(*args):
+        assert args==('arm1','session','operator',None)
+        return {'success':True,'message':'SOURCE_STOP','hold_receipt':evidence}
+    cache=ScopedHoldHistory()
+    owner=types.SimpleNamespace(leader_registry=types.SimpleNamespace(hold_callback=scoped),
+                                scoped_holds=cache,get_logger=lambda:types.SimpleNamespace(info=lambda _:None))
+    class Request:
+        async def json(self):
+            return dict(arm_id='arm1',controller_session='session',operator_session_id='operator',
+                        operation_id=None,client_stop_reason='control_hidden',hold_receipt={'scope':'fake'})
+    response=asyncio.run(DashboardNode.hold(owner,Request()))
+    assert json.loads(response.text)['hold_receipt']==evidence
+    view=cache.for_status(raw)
+    assert view['fault']=='SOURCE_STOP' and view['permission'] is False
+    assert view['confirmed_scoped_hold']['scope']=='idle_grant'
+    assert view['confirmed_scoped_hold']['client_stop_reason']=='control_hidden'

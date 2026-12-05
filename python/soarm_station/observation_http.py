@@ -63,7 +63,7 @@ async def synchronized_camera_response(request, cache):
     return _error(503, 'No fresh synchronized camera set available')
 
 
-def _render(buffer, prepare_publication, arm_id, skew_ns, age_ns):
+def _render(buffer, prepare_publication, arm_id, skew_ns, age_ns, scoped_holds=None):
     sample = buffer.latest(arm_id, now_ns=time.time_ns(), max_skew_ns=skew_ns, max_age_ns=age_ns)
     if sample is None:
         return None
@@ -71,9 +71,12 @@ def _render(buffer, prepare_publication, arm_id, skew_ns, age_ns):
         _frame_json(camera_id, frame['frame_id'], frame['stamp_ns'], frame['jpeg'])
         for camera_id, frame in sample['cameras'].items()
     ]
+    status = sample['arm_status']
+    if scoped_holds is not None:
+        status = scoped_holds.for_status(status)
     body = json.dumps({'schema_version': 1, 'arm_id': arm_id, 'stamp_ns': str(sample['stamp_ns']),
                        'span_ns': sample['span_ns'], 'frames': frames,
-                       'joint_state': sample['joint_state'], 'arm_status': sample['arm_status']},
+                       'joint_state': sample['joint_state'], 'arm_status': status},
                       separators=(',', ':'), allow_nan=False).encode('utf-8')
     publish = prepare_publication(arm_id, sample)
     # Encoding may overlap a camera remap, invalid feedback, restart, or expiry.
@@ -84,7 +87,7 @@ def _render(buffer, prepare_publication, arm_id, skew_ns, age_ns):
     return body
 
 
-async def observation_response(request, buffer, arm_ids, has_cameras, prepare_publication):
+async def observation_response(request, buffer, arm_ids, has_cameras, prepare_publication, scoped_holds=None):
     arm_id = request.match_info['arm_id']
     if arm_id not in arm_ids:
         return _error(404, 'Unknown arm')
@@ -98,7 +101,7 @@ async def observation_response(request, buffer, arm_ids, has_cameras, prepare_pu
     deadline = time.monotonic() + params['wait_ms'] / 1000
     while True:
         body = await asyncio.to_thread(_render, buffer, prepare_publication, arm_id,
-                                       params['max_skew_ms'] * 1_000_000, params['max_age_ms'] * 1_000_000)
+                                       params['max_skew_ms'] * 1_000_000, params['max_age_ms'] * 1_000_000, scoped_holds)
         if body is not None:
             return web.Response(body=body, content_type='application/json', headers=_HEADERS)
         remaining = deadline - time.monotonic()

@@ -29,6 +29,7 @@ from soarm_station.observation_http import observation_response, synchronized_ca
 from soarm_station.camera_set_cache import LatestCameraSet
 from soarm_station.rpc_trace import RpcTraceClient,rpc_trace_socket
 from soarm_station.subscription_activity import SubscriptionActivity,observe_subscription
+from soarm_station.hold_receipts import ScopedHoldHistory
 from soarm_station.web_access import dashboard_access_middleware
 from soarm_station.web_streams import fixed_preview, requested_preview_size, stream_camera_frames
 from soarm_station.manual_http import ManualRoutes
@@ -114,6 +115,7 @@ class DashboardNode(BaseNode):
     def __init__(self):
         super().__init__('dashboard_node');self.states={};self.inference={};self.joints={};self.images={};self.events=[];self.upload={};self.workflows={};self.decisions=[];self.goals={};self.stopping=False
         self.motor_records={};self.motor_record_errors={};self.public_resources=resources(self.config)
+        self.scoped_holds = ScopedHoldHistory()
         self.camera_cutoffs={};self.component_diagnostics={};self.readiness_receipts={}
         self.policy_manager=PolicyManager(self.config,resources=lambda:self.public_resources,bridge=Client(self.config['socket']))
         self.subscription_activity=SubscriptionActivity()
@@ -333,10 +335,14 @@ class DashboardNode(BaseNode):
         except (ValueError,KeyError) as exc:
             return web.json_response({'schema_version':1,'accepted':False,'reason':str(exc)},status=400)
         return web.json_response(result,headers={'Cache-Control':'no-store'})
-    def state(self):return {'schema_version':1,'resources':self.resource_view(),
+    def state(self):
+        arms = dict(self.states)
+        if getattr(self, 'scoped_holds', None) is not None:
+            arms = {arm: self.scoped_holds.for_status(state) for arm, state in arms.items()}
+        return {'schema_version':1,'resources':self.resource_view(),
         'readiness':project_readiness(self.config,dict(self.states),dict(self.readiness_receipts),dict(self.component_diagnostics),
             self.leader_registry.snapshot()['hosts'] if hasattr(self,'leader_registry') else [],time.monotonic()),
-        'motor_status':render_motors(self.config,dict(self.motor_records),dict(self.joints),dict(self.states),time.time_ns(),dict(self.motor_record_errors)),'device_id':self.config['device_id'],'arms':dict(self.states),'inference':dict(self.inference),'joints':dict(self.joints),'cameras':list(self.images),'upload':telemetry_view(self.config,self.upload),'events':list(self.events),'workflows':dict(self.workflows),'decisions':list(self.decisions)}
+        'motor_status':render_motors(self.config,dict(self.motor_records),dict(self.joints),dict(self.states),time.time_ns(),dict(self.motor_record_errors)),'device_id':self.config['device_id'],'arms':arms,'inference':dict(self.inference),'joints':dict(self.joints),'cameras':list(self.images),'upload':telemetry_view(self.config,self.upload),'events':list(self.events),'workflows':dict(self.workflows),'decisions':list(self.decisions)}
     async def status(self,r):return await snapshot_response(self.state)
     async def history(self,r):
         q=QueryHistory.Request();q.arm_id=r.query.get('arm','');q.after_sequence=int(r.query.get('after',0));q.page_size=min(500,int(r.query.get('limit',100)))
@@ -362,7 +368,11 @@ class DashboardNode(BaseNode):
             if inspect.isawaitable(result):result=await result
             response = result if isinstance(result,dict) else {'success':bool(result)}
             cause = b.get('client_stop_reason')
-            if isinstance(cause, str) and cause in CONTROL_STOP_REASONS:
+            known_cause = isinstance(cause, str) and cause in CONTROL_STOP_REASONS
+            if getattr(self, 'scoped_holds', None) is not None:
+                hint = cause if known_cause else ('unrecognized' if cause is not None else None)
+                self.scoped_holds.remember(b, response, hint)
+            if known_cause:
                 self.get_logger().info('Control hold ' + json.dumps({
                     'arm': b['arm_id'][:64], 'operation': operation, 'browser_reason': cause,
                     'hold_acknowledged': bool(response.get('success'))}))
@@ -458,7 +468,8 @@ class DashboardNode(BaseNode):
 
     async def observation(self, request):
         return await observation_response(request, self.observations, self.observation_pubs,
-                                          bool(self.config['cameras']), self.prepare_observation_publication)
+                                          bool(self.config['cameras']), self.prepare_observation_publication,
+                                          getattr(self, 'scoped_holds', None))
 
     async def synchronized_cameras(self, request):
         return await synchronized_camera_response(request, self.camera_sets)
