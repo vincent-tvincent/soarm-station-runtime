@@ -269,7 +269,11 @@ For a DIRECT or TRAJECTORY timed path, both results below confirm dispatch of th
 
 In both cases `execution_completed` is true and `task_outcome` is `UNKNOWN`. An explicit operation deadline, lost feedback or a hardware fault still has its own terminal result.
 
-Normal healthy INLINE completion retains the owner's permission. Explicit hold/disable ends that authority. `/api/hold` is arm-wide rather than scoped to a request ID; use it deliberately for the intended arm, not as unconditional cleanup for a stale client after another operator has taken over. Do not blindly repeat an operation POST after a network timeout: reconcile current state first, because the earlier request may already have been admitted.
+Normal healthy INLINE completion retains the owner's permission. Explicit hold/disable ends that authority. An arm-ID-only Hold is arm-wide. An owner-scoped Hold checks the controller session, operator session and expected active operation together. A null expected operation identifies an idle grant. Do not blindly repeat an operation POST after a network timeout: reconcile current state first, because the earlier request may already have been admitted.
+
+A successful explicitly scoped HTTP Hold may include a native `hold_receipt`. It identifies the arm, runtime boot, controller session, resulting operation epoch, prior operation ID, raw reason and confirmed sample sequence. A null prior operation ID denotes a hold of an idle grant. If that same grant retained a confirmed finite-operation result immediately before the Hold, the receipt also names its operation ID and terminal reason in `preceding_completion`. A matching later arm sample in the status or synchronized observation HTTP response includes `confirmed_scoped_hold`. It records the HTTP origin, scope and any supplied stop-reason hint. Missing evidence, a gateway restart, stale feedback, and a different boot, session, epoch, phase or reason leave the field absent.
+
+This record describes the source of the hold. Physical stop clearance and any new motion permission are separate decisions. An operator can explicitly stop an idle arm. Retain the raw `fault` (including `SOURCE_STOP`), and honor existing stops, disconnects, faults and approval denials.
 
 ## Operation payloads
 

@@ -31,6 +31,7 @@ class ArmController:
         self.hold_retarget=True
         self.torque_request=None
         self.pending_result_id=None;self.result_ready=set()
+        self._last_grant_completion = None  # Evidence for a subsequent idle Hold.
         self.semantic_revision=0;self.semantic_record=None;self.last_input_error=''
         self.last_frame_sequence=None;self.last_frame_window_remaining_ms=None;self.rejected_frames=0;self.hold_context={}
         self.limits=config.get('operation_limits',{})
@@ -188,6 +189,8 @@ class ArmController:
             if self.op:
                 if principal!=self.principal: raise ValueError('BUSY')
                 return {'accepted':True,'controller_session':self.session,'permission':True}
+            if not self.permission or self.principal != principal:
+                self._last_grant_completion = None
             self.permission=True;self.principal=principal;self.phase='IDLE';self.error=''
             return {'accepted':True,'controller_session':self.session,'permission':True}
     def hold_owned(self,session,principal,operation_id=None,reason='SOURCE_STOP'):
@@ -200,9 +203,38 @@ class ArmController:
                 return {'success':False,'message':'Operation changed; no hold issued'}
             if not self.permission and not self.op and not self.hold_pending:
                 return {'success':True,'message':'Already stopped'}
+            preceding_result = None
+            completion = self._last_grant_completion
+            if (current is None and self.phase == 'IDLE' and self.permission and completion
+                    and completion[:3] == (session, self.epoch, principal)
+                    and completion[3] in self.result_ready):
+                result = self.completed.get(completion[3])
+                if result and result.get('execution_completed') is True:
+                    preceding_result = {'operation_id': completion[3], 'reason': result['reason']}
             self._hold(reason)
+            requested_epoch = self.epoch
         confirmed=self.hold_event.wait(1.5)
-        return {'success':confirmed and self.phase!='FAULT','message':self.error or reason}
+        response = {'success': confirmed and self.phase != 'FAULT', 'message': self.error or reason}
+        # Optional evidence must not extend the hold acknowledgement timeout.
+        if not response['success'] or not self.lock.acquire(blocking=False):
+            return response
+        try:
+            response = {'success': self.phase != 'FAULT', 'message': self.error or reason}
+            # An Event can also be signalled by a later hold or by owner shutdown.
+            # Attach provenance only for the exact confirmed transition requested here.
+            if (response['success'] and self.session == session and self.epoch == requested_epoch
+                    and self.phase == 'HOLD' and self.error == reason and not self.hold_pending
+                    and not self.permission and self.op is None and not self.stop.is_set()):
+                response['hold_receipt'] = {
+                    'arm_id': self.id, 'runtime_boot_id': self.boot, 'controller_session': session,
+                    'operation_epoch': requested_epoch, 'previous_operation_id': current,
+                    'confirmed_sequence': self.sample_sequence, 'reason': reason,
+                }
+                if preceding_result:
+                    response['hold_receipt']['preceding_completion'] = preceding_result
+            return response
+        finally:
+            self.lock.release()
     def _target(self,body):
         if not isinstance(body,dict):raise ValueError('Joint target must be an object')
         q=body.get('positions',{})
@@ -247,6 +279,7 @@ class ArmController:
         if len(self.completed)>128:
             old=next(iter(self.completed));self.completed.pop(old);self.result_ready.discard(old)
         self.op=None;self.path=None;self.target=None;self.windows.clear();self.epoch+=1;self.generation+=1
+        self._last_grant_completion = (self.session, self.epoch, self.principal, identifier)
         self.phase='IDLE';self.error='';self.hold_retarget=False;self.hold_pending=True;self.hold_event.clear()
         self.stats.update(dispatch_paused=False,pause_reason='')
         if self.model is not None:self.model.invalidate()
