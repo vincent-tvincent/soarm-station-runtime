@@ -2,6 +2,8 @@
 
 This guide covers installation, foreground ROS launch, individual-node debugging and optional systemd deployment. Commands run in Bash on the Linux host that owns the robot and camera devices. Paths are relative to the runtime repository root unless stated otherwise.
 
+[Mock startup](#start-the-mock-system) · [Test plan](#test-plan) · [Physical setup](#configure-and-start-physical-hardware) · [Troubleshooting](#troubleshooting)
+
 ## Install the development environment
 
 The tested platform is Ubuntu 26.04 aarch64 with ROS 2 Lyrical and system Python 3.14. Install ROS 2, SROS2, colcon, CMake, a C/C++ compiler, Python venv support and distribution Python YAML/NumPy packages before continuing. ROS packages must include the standard message types, TF and `robot_state_publisher` used by the packages in `ros2_ws/src/`. Other OS/ROS combinations require separate validation; see [installation coverage](reproducibility-2026-11-13.md).
@@ -40,6 +42,35 @@ Open `https://localhost:8443/` with the certificate at `local/tls/cert.pem` trus
 The full launch selects both Python interpreters, loads the configured tokens for child processes and applies the DDS environment. It requires neither manual venv activation nor a systemd service.
 
 Press **Ctrl-C** in the launch terminal and allow cleanup to finish. This stops the nodes and native worker and releases device ownership. Hardware shutdown retains existing support torque; it does not command torque off. Run the launch command again to restart.
+
+## Test plan
+
+Use a fresh [mock checkout](../README.md#quick-start-mock-devices) on the supported Linux host. Keep `config/mock.yaml` running in the first terminal. The checks below use the default loopback access and leave motion permission off. No arm, camera or external collector is needed.
+
+From the repository root in a second Bash terminal, run these read-only checks with `curl` once live feedback appears. Allow two 10-second sampling intervals before checking history.
+
+```bash
+base=https://localhost:8443
+ca=local/tls/cert.pem
+curl -fsS --cacert "$ca" "$base/api/resources"
+curl -fsS --cacert "$ca" "$base/api/status"
+for pass in 1 2; do
+  curl -fsS --cacert "$ca" -D - -o /dev/null "$base/api/cameras/forward.jpg"
+  sleep 1
+done
+curl -fsS --cacert "$ca" "$base/api/history?arm=arm1&limit=10"
+```
+
+| Check | Pass condition |
+| --- | --- |
+| Dashboard and discovery | The dashboard shows a live preview. Resources list one arm (`arm1`) and one camera (`forward`). |
+| Arm feedback | Status includes measured positions in `joints.arm1` and `arms.arm1.permission` is false. |
+| Camera freshness | Both requests return HTTP 200 and `image/jpeg`. The second `X-Source-Time-Ns` value is larger. |
+| Local history | `available` is true. Two `arm1` records have increasing `sample.sequence` values and `sample.valid` is true. Note the first valid sequence. |
+| Restart | Stop with Ctrl-C and relaunch the same mock profile. Repeat the status and history requests. Permission is still off and the saved sequence is still present. |
+| Automated regression | Stop the graph and run [`scripts/test`](../scripts/test) from the repository root. Both Python test runs finish with zero failures and the script exits with status 0. Record any skipped tests separately. |
+
+For a failed check, record the commit (`git rev-parse HEAD`), profile, failed command, observed output and relevant [launch logs](#launch-options-and-logs). Use the [runbook](#troubleshooting) to isolate the component and repeat the failed check. These checks cover simulated devices. Physical USB bindings and calibration are covered in [first-time setup](first-time-setup.md).
 
 ## Configure and start physical hardware
 
@@ -161,7 +192,7 @@ scripts/test
 
 For application-package edits alone, `colcon build --symlink-install --packages-select soarm_station_system` is sufficient. Interface changes require rebuilding affected participants. Restart the graph to load source/configuration changes. Core Python uses editable installation and ROS Python uses symlink installation.
 
-`scripts/test` runs checks in the ROS environment. Native-only checks require the separate LeRobot environment and appropriate test tooling; ROS modules cannot be imported with that environment's Python ABI.
+`scripts/test` first runs the native LeRobot checks through `uv` in the Python 3.12 environment, then runs the remaining Python tests in the ROS environment. If `.venv/bin/python -m pytest --version` reports that pytest is missing, run `.venv/bin/python -m pip install pytest==9.0.2` before testing. With Node.js installed, run `node --test tests/test_*.mjs` separately for the dashboard logic.
 
 ## Optional systemd service
 

@@ -8,9 +8,11 @@ SO-Arm Station is a ROS 2 application for operating configurable sets of cameras
 
 The robot host serves the operator interface. Keyboard, gamepad, camera and policy controls run in the web dashboard. A USB leader pairs directly in a browser that supports Web Serial. [Leader setup](docs/leader-input.md)
 
+**Station handoff** · [Mock quick start](#quick-start-mock-devices) · [Architecture decision records](docs/architecture.md#architecture-decision-records) · [Test plan](docs/startup-and-debug.md#test-plan) · [Operations runbook](docs/startup-and-debug.md) · [Hardware bill of materials](#demo-hardware-bill-of-materials)
+
 ## Live demos
 
-Select a preview to watch the full recording in 1080p. Each demo was captured on the live station at 3840×2160. The original 4K GIFs are linked below.
+Select a preview to watch the full recording in 1080p. We recorded the dashboard at 3840×2160. The original 4K GIFs are linked below.
 
 **Web API trajectory — physical figure-eight with the FK view docked in the middle**
 
@@ -55,6 +57,27 @@ and can attach to other ROS 2 systems without Station, LeRobot or application-co
 changes. See its README for installation, the hardware-free demo and optional
 service/action tracing. Station continues to include its integrated graph page.
 
+## Demo hardware bill of materials
+
+Quantities are for one physical Station. Prices link to reference listings checked on December 12, 2026 and are rounded to the nearest US dollar before tax and shipping. The [mock quick start](#quick-start-mock-devices) works without physical hardware.
+
+| Component | Qty. | Unit price (USD) | Demo hardware | Substitution notes |
+| --- | ---: | ---: | --- | --- |
+| Arm kit | 1 | [$297](https://www.seeedstudio.com/SO-ARM101-Pro-Unassembled-Bundle.html) | SO-101 follower from the complete Seeed Studio kit sold on Amazon, including the printed arm parts | An equivalent SO-101 follower can use the same adapter with its own calibration. See the [SO-101 project BOM](https://github.com/TheRobotStudio/SO-ARM100#sourcing-parts). |
+| Robot host | 1 | [$175](https://www.pishop.us/product/raspberry-pi-5-8gb/) | Raspberry Pi 5, 8 GB RAM | Check [runtime requirements](#requirements) and USB bandwidth before switching Linux hosts. |
+| Pi 5 active cooler | 1 | [$13](https://www.pishop.us/product/raspberry-pi-active-cooler/) | Active cooling for sustained camera streaming and motor control | Use an equivalent active cooler that fits the Pi 5 and clears the expansion boards. |
+| Boot storage | 1 | [$20](https://www.bhphotovideo.com/c/product/1274663-REG/lexar_lsdmi64gbbnl633a_64gb_high_performance_633x_microsdxc.html/overview) | Lexar 64 GB microSD card | Another compatible boot device can hold the OS and runtime. |
+| Power supply | 1 | [$25](https://www.adafruit.com/product/352) | Shared 12 V, 60 W supply for the arm and Pi | Match the voltage, connector, polarity and combined load of your build. |
+| Pi power board | 1 | [$16](https://www.yahboom.store/products/power-board-pi5) | Yahboom board drawing directly from the arm’s 12 V input to supply 5 V to the Pi | A dedicated Pi 5 power supply can replace this board. |
+| USB cameras | 3 | [$39](https://www.inno-maker.com/product/u20-16mp-af/) | InnoMaker U20-16MP-AF with IMX298 sensor, rated up to 4K at 30 fps per camera | Use OpenCV-compatible USB cameras and check that all three can stream simultaneously. |
+| Custom Station parts | 1 kg | [$20/kg](https://www.gigaparts.com/polymaker-petg-black-1-75mm-1kg-filament-spool.html) | PETG for the additional Station prints | Choose any PETG compatible with your printer. The kit already includes the arm prints. |
+| Optional SSD | 1 | [$40](https://www.walmart.com/ip/20180419839) | Fanxiang S501 128 GB NVMe SSD for telemetry and recordings | To use another drive or the boot device, [configure the storage path](#configure-a-deployment). |
+| Optional SSD adapter | 1 | [$20](https://www.adafruit.com/product/5845) | PCIe-to-NVMe HAT | Match the Pi’s PCIe interface and the drive’s M.2 length. |
+
+The Station costs about **$683**, or **$743** with the optional SSD and adapter. This includes all three cameras ($117). The arm price uses Seeed’s full unassembled bundle as a reference. The shared 60 W supply is a separate purchase in this estimate.
+
+The [demo camera profile](config/so101-station.example.yaml) uses 640 × 480 for the fixed `forward` and `overview` cameras and the gripper-mounted `wrist` camera. The three units reported the same serial number, so we assigned roles by USB port using `/dev/v4l/by-path/`.
+
 ## Requirements
 
 The tested installation uses Ubuntu 26.04 aarch64, ROS 2 Lyrical and system Python 3.14. The bootstrap creates a separate Python 3.12 environment for LeRobot 0.7.0 and CPU PyTorch 2.11.0. Other Linux/ROS combinations require validation; see [installation coverage](docs/reproducibility-2026-11-13.md).
@@ -94,7 +117,7 @@ This starts one mock arm and one mock camera without opening physical devices. O
 
 No systemd service or manual venv activation is required. The launch file selects the ROS and native interpreters and prepares child-process environments. Motion permission starts disabled.
 
-For multiple mock resources, select `config/multi_mock.yaml`. For detailed installation, debugging and shutdown instructions, see [Startup and debugging](docs/startup-and-debug.md).
+Use the [test plan](docs/startup-and-debug.md#test-plan) to check arm feedback, camera freshness and saved telemetry from a second terminal. For multiple mock resources, select `config/multi_mock.yaml`. See [Startup and debugging](docs/startup-and-debug.md) for installation, troubleshooting and shutdown.
 
 ## Configure a deployment
 
